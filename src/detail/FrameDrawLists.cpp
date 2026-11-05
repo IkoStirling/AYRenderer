@@ -201,6 +201,17 @@ void buildFrameDrawLists(
         }
     }
 
+    // Merge authored 2D layer order across Sprite/Tilemap producers. Refill
+    // only existing 2D slots: every 3D draw retains its original position,
+    // relative order and depth behavior in the GBuffer stream.
+    std::stable_sort(output.worldLit2D.begin(), output.worldLit2D.end(),
+        [](const DrawItem* lhs, const DrawItem* rhs) {
+            return lhs->payload->packedSortKey < rhs->payload->packedSortKey;
+        });
+    size_t nextWorldLit2D = 0;
+    for (auto*& draw : output.gbufferOpaque)
+        if (isWorldLit2DItem(*draw)) draw = output.worldLit2D[nextWorldLit2D++];
+
     std::stable_sort(output.transparent3D.begin(),
                      output.transparent3D.end(), transparentBefore);
     std::stable_sort(

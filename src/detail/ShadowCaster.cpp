@@ -425,7 +425,12 @@ uint32_t ShadowCaster::drawCasters(
                         binding,
                         toShaderTexture(textureIt->second.handle));
                     if (isOpacity) opacityBound = true;
-                    else albedoBound = true;
+                    else {
+                        albedoBound = true;
+                        if (isWorldLit2DItem(item))
+                            upload2DAtlasTexelSize(drawProgram,
+                                textureIt->second.width, textureIt->second.height);
+                    }
                 }
                 tryBindWhiteTexture(drawProgram, adapter, "albedoMap", albedoBound);
                 tryBindWhiteTexture(drawProgram, adapter, "opacityMap", opacityBound);

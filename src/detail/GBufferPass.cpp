@@ -878,6 +878,8 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
             const uint8_t stage = drawProgram.getTextureStage(binding);
             drawProgram.setTexture(stage, binding,
                                    toShaderTexture(texIt->second.handle));
+            if (worldLit2D && binding == drawProgram.getTextureBinding("albedoMap"))
+                upload2DAtlasTexelSize(drawProgram, texIt->second.width, texIt->second.height);
             if (slot.name == "opacityTexture") {
                 opacityBound = true;
             } else if (slot.name == "normalTexture"
@@ -886,11 +888,11 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
                 normalBound = true;
             } else if (slot.name == "metallicTexture") {
                 metallicBound = true;
-            } else if (slot.name == "roughnessTexture") {
+            } else if (slot.name == "roughnessTexture" || slot.name == "roughnessMap") {
                 roughnessBound = true;
             } else if (slot.name == "aoTexture") {
                 aoBound = true;
-            } else if (slot.name == "emissiveTexture") {
+            } else if (slot.name == "emissiveTexture" || slot.name == "emissiveMap") {
                 emissiveBound = true;
             } else {
                 albedoBound = true;

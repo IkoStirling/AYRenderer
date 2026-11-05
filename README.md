@@ -20,7 +20,12 @@
 inside the authored source rectangle. Sprite render clients can select it for
 hard pixel edges while keeping the same texture and atlas gutter as linear or
 Retro AA sampling. The 2D pass supplies texel size from the live GPU image.
-Masked and WorldLit2D Sprites keep their existing materials.
+Masked Sprites keep their existing sampling. WorldLit2D Sprites also support
+quality 2 nearest-texel sampling through the existing GBuffer program; quality
+0/1 remain linear. GBuffer and shadow cutouts derive atlas texel size from the
+bound GPU image. Material2D roughnessMap/emissiveMap bindings are preserved.
+WorldLit2D Sprite and Tilemap layers merge stably by packedSortKey inside the
+existing 2D GBuffer slots; ordinary 3D submission positions remain unchanged.
 
 The production catalog includes `sprite_nearest` alongside `sprite_retro` and
 the tilemap variants (79 built-in jobs). This closes the case where hard-nearest

@@ -2554,3 +2554,13 @@ CloudSettings.light默认沿用场景首个方向光；overrideScene=true可提�
 方向归一化，退化回落向下；radiance有限并限制0..10000。无需新增uniform或FrameGraph资源。
 Stratus混合密度的底部由多场浅起伏组成，减弱重复圆碗轮廓；积云/层积形态公式保持。
 CPU覆盖光源边界；实机CloudRenderTest比较地面暗光、独立入射、零入射、关闭覆盖四态。
+
+
+## WorldLit2D cross-producer ordering and material maps
+
+FrameDrawLists stably sorts only WorldLit2D entries by packedSortKey and refills
+their existing gbufferOpaque positions. This merges Sprite/Tilemap producer
+order without moving 3D entries or changing depth tests. Equal keys preserve
+source order. GBuffer accepts Material2D roughnessMap/emissiveMap names as bound
+before fallback textures are selected. GBuffer and shadow cutout uploads use
+the resident albedo dimensions for nearest texel sampling.

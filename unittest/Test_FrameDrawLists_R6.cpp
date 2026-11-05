@@ -334,4 +334,38 @@ TEST_CASE(debug_observations_report_actual_culling_without_removing_shadow_caste
     CHECK(lists.shadowCasters.size()==2);CHECK(lists.opaque3D.size()==1);
     frame.collectDebugDraws=false;buildFrameDrawLists(scene,meshes,materials,frame,lists);CHECK(lists.debugDraws.empty());
 }
+
+
+TEST_CASE(world_lit_layers_merge_stably_without_moving_3d_slots)
+{
+    std::unordered_map<uint64_t, GpuMesh> meshes;
+    std::unordered_map<uint64_t, GpuMaterial> materials;
+    materials[1].blendMode = BlendMode::Opaque;
+    DrawPayload2D payloads[4];
+    const uint32_t keys[4] = {20, 5, 20, 5};
+    for (unsigned i = 0; i < 4; ++i) {
+        payloads[i].renderDomain = RenderDomain2D::WorldLit;
+        payloads[i].packedSortKey = keys[i];
+        payloads[i].uvMapping = (i & 1) ? UvMapping2D::BakedAtlas : UvMapping2D::SourceRectBottomLeft;
+    }
+    RenderScene scene;
+    const auto add2D = [&](unsigned i) { auto draw=item(i+1,1);draw.payload=&payloads[i];scene.add(draw); };
+    scene.add(item(101,1));add2D(0);scene.add(item(102,1));
+    add2D(1);add2D(2);scene.add(item(103,1));add2D(3);
+    FrameContext frame;FrameDrawLists lists;
+    buildFrameDrawLists(scene,meshes,materials,frame,lists);
+    const uint64_t merged[] = {101,2,102,4,1,103,3};
+    CHECK(lists.gbufferOpaque.size()==7u);
+    if(lists.gbufferOpaque.size()==7u)
+        for(unsigned i=0;i<7;++i)CHECK(lists.gbufferOpaque[i]->mesh.id==merged[i]);
+    CHECK(lists.opaque3D.size()==3u);
+    if(lists.opaque3D.size()==3u)
+        for(unsigned i=0;i<3;++i)CHECK(lists.opaque3D[i]->mesh.id==101u+i);
+    CHECK(lists.worldLit2D.size()==4u);
+    if(lists.worldLit2D.size()==4u) {
+        CHECK(lists.worldLit2D[0]->mesh.id==2u);CHECK(lists.worldLit2D[1]->mesh.id==4u);
+        CHECK(lists.worldLit2D[2]->mesh.id==1u);CHECK(lists.worldLit2D[3]->mesh.id==3u);
+    }
+}
+
 TEST_SUITE_END

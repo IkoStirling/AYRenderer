@@ -26,6 +26,19 @@ inline bool isShadowDomainItem(const DrawItem& item) noexcept
     return item.payload == nullptr || isWorldLit2DItem(item);
 }
 
+// The resident GPU texture is authoritative for texel dimensions. Sprites do
+// not carry a CPU texture-size copy; both GBuffer and shadow cutout sampling
+// resolve this after binding albedo so their pixel coverage stays consistent.
+inline void upload2DAtlasTexelSize(shader::ShaderResource& shader,
+                                  uint32_t width, uint32_t height)
+{
+    if (width == 0 || height == 0) return;
+    const auto binding = shader.getUniformBinding("atlasTexel");
+    if (binding == shader::InvalidBinding) return;
+    const float texel[4] = {1.0f / width, 1.0f / height, 0.0f, 0.0f};
+    shader.setUniform(binding, texel, sizeof(texel));
+}
+
 // Shared per-instance upload for every 2D geometry program. Missing bindings
 // remain legal so Overlay and WorldLit shaders can consume different subsets.
 inline void upload2DDrawUniforms(shader::ShaderResource& shader,
