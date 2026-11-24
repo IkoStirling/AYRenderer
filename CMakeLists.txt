@@ -143,8 +143,10 @@ target_compile_definitions(AYRenderer PRIVATE
 #
 # AY_F1_DIAG_DEFAULT_SHADOW was retired in E4 (§5.4, 2026-07-22).
 
-enable_testing()
-add_subdirectory(unittest)
+if(NOT DEFINED BUILD_TESTING OR BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(unittest)
+endif()
 add_subdirectory(demo)
 
 message(STATUS "AYRenderer v0.1.0 (Forward+Deferred + SSAO v2 + GBuffer debug + selection outline) — see ${CMAKE_CURRENT_SOURCE_DIR}/design.md")
