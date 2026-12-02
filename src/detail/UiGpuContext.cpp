@@ -349,6 +349,12 @@ float coverPx(float d, float aaPx)
     return clamp(0.5 - d / max(aaPx, 1e-4), 0.0, 1.0);
 }
 
+vec4 overLayer(vec4 composite, vec4 foreground, float coverage)
+{
+    float alpha = clamp(foreground.a * coverage, 0.0, 1.0);
+    return mix(composite, vec4(foreground.rgb, 1.0), alpha);
+}
+
 void main()
 {
     // Shape geometry arrives per-vertex (a_texcoord1) instead of a
@@ -366,15 +372,13 @@ void main()
         float blur = max(u_shadowOffset.z, 0.001);
         float d = sdRoundRect(p - u_shadowOffset.xy, halfB, u_radius);
         float cov = clamp(0.5 - d / blur, 0.0, 1.0);
-        col.rgb += u_shadow.rgb * cov;
-        col.a   += u_shadow.a   * cov;
+        col = overLayer(col, u_shadow, cov);
     }
 
     // Fill from the per-vertex color.
     {
         float cov = cover(sdRoundRect(p, halfB, u_radius));
-        col.rgb += v_color0.rgb * cov;
-        col.a   += v_color0.a   * cov;
+        col = overLayer(col, v_color0, cov);
     }
 
     // Stroke of width w as a ring of the Euclidean offset curve — constant
@@ -390,8 +394,7 @@ void main()
         float w = u_strokeWidth.x;
         float c = u_strokeWidth.y;
         float ring = coverPx(abs(d - c) - w * 0.5, 1.0);
-        col.rgb += u_stroke.rgb * ring;
-        col.a   += u_stroke.a   * ring;
+        col = overLayer(col, u_stroke, ring);
     }
 
     // Soft clip: fade coverage across the clip-rect edge (radius 0 =
@@ -413,7 +416,9 @@ void main()
             1.0);
     }
 
-    gl_FragColor = vec4(col.rgb * clipCover, min(col.a, 1.0) * clipCover);
+    // Internal layers are accumulated in premultiplied form. The normal UI
+    // render state expects straight color and applies final coverage once.
+    gl_FragColor = vec4(col.rgb / max(col.a, 1e-6), col.a * clipCover);
 }
 )";
 
