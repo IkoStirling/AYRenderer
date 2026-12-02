@@ -59,6 +59,18 @@ uint32_t nextTextCodePoint(const std::wstring& text, size_t& index)
     return first;
 }
 
+constexpr uint32_t scriptTag(char a, char b, char c, char d)
+{
+    return (uint32_t(a) << 24u) | (uint32_t(b) << 16u) | (uint32_t(c) << 8u) | uint32_t(d);
+}
+
+bool isNeutralScript(uint32_t script)
+{
+    return script == 0 || script == scriptTag('Z', 'y', 'y', 'y')  // Common
+        || script == scriptTag('Z', 'i', 'n', 'h')                 // Inherited
+        || script == scriptTag('Z', 'z', 'z', 'z');                // Unknown
+}
+
 } // namespace
 
 BgfxFontAtlas::BgfxFontAtlas() = default;
@@ -399,7 +411,7 @@ std::vector<ayt::font::ShapedGlyph> BgfxFontAtlas::shapeText(ayt::font::IFont* f
 
 std::vector<ayt::font::ShapedGlyph> BgfxFontAtlas::shapeText(
     ayt::font::IFont* font, const std::wstring& text,
-    ayt::font::ShapingDirection direction, const char* language)
+    ayt::font::ShapingDirection direction, const char* language, uint32_t script)
 {
     if (font == nullptr || text.empty()) {
         return {};
@@ -410,6 +422,7 @@ std::vector<ayt::font::ShapedGlyph> BgfxFontAtlas::shapeText(
     }
     ayt::font::ShapingOptions options;
     options.direction = direction;
+    options.script = script;
     options.language = language;
     return shaper->shapeWithOptions(text.c_str(), static_cast<int>(text.size()), options);
 }
@@ -472,7 +485,20 @@ std::vector<BgfxFontAtlas::ShapedFontRun> BgfxFontAtlas::shapeTextWithFallback(
     std::vector<ShapedFontRun> result;
     if (primary == nullptr || text.empty() || _fontManager == nullptr) return result;
     ensureFallbackFonts(pixelSize, primary);
-    const auto analysis = ayt::ui::analyzeUnicodeText(text, ayt::ui::TextDirection::Auto);
+    using FontDirection = ayt::font::ShapingDirection;
+    using TextDirection = ayt::ui::TextDirection;
+    const auto paragraphDirection = direction == FontDirection::Auto ? TextDirection::Auto
+        : direction == FontDirection::RightToLeft ? TextDirection::RightToLeft : TextDirection::LeftToRight;
+    const auto analysis = ayt::ui::analyzeUnicodeText(text, paragraphDirection);
+    const auto* scriptDetector = acquireShaper(primary);
+    struct LogicalRun {
+        ShapedFontRun shaped;
+        uint32_t script;
+        uint8_t bidiLevel;
+    };
+    std::vector<LogicalRun> logicalRuns;
+    std::vector<size_t> runByCluster;
+    runByCluster.reserve(analysis.clusters.size());
     for (const auto& cluster : analysis.clusters) {
         ayt::font::IFont* selected = primary;
         std::vector<ayt::font::IFont*> candidates{primary};
@@ -525,26 +551,35 @@ std::vector<BgfxFontAtlas::ShapedFontRun> BgfxFontAtlas::shapeTextWithFallback(
                 break;
             }
         }
-        if (selected == nullptr) selected = primary;
-        if (!result.empty() && result.back().font == selected
-            && result.back().sourceStart + result.back().sourceLength == cluster.textStart) {
-            result.back().sourceLength += cluster.textLength;
+        uint32_t script = scriptDetector ? scriptDetector->getScript(
+            text.data() + cluster.textStart, static_cast<int>(cluster.textLength)) : 0;
+        if (isNeutralScript(script)) script = 0;
+        if (!logicalRuns.empty() && logicalRuns.back().shaped.font == selected
+            && logicalRuns.back().bidiLevel == cluster.bidiLevel
+            && (script == 0 || logicalRuns.back().script == 0 || logicalRuns.back().script == script)) {
+            auto& previous = logicalRuns.back();
+            previous.shaped.sourceLength += cluster.textLength;
+            if (previous.script == 0) previous.script = script;
         } else {
-            result.push_back({selected, cluster.textStart, cluster.textLength, {}});
+            logicalRuns.push_back({{selected, cluster.textStart, cluster.textLength, {}},
+                                   script, cluster.bidiLevel});
         }
+        runByCluster.push_back(logicalRuns.size() - 1);
     }
-    for (ShapedFontRun& run : result) {
+
+    const auto order = ayt::ui::reorderUnicodeClusters(analysis, 0, analysis.clusters.size());
+    size_t previous = logicalRuns.size();
+    for (const size_t clusterIndex : order) {
+        const size_t index = runByCluster[clusterIndex];
+        if (index == previous) continue;
+        previous = index;
+        auto& logical = logicalRuns[index];
+        auto& run = logical.shaped;
         const std::wstring span = text.substr(run.sourceStart, run.sourceLength);
-        run.glyphs = shapeText(run.font, span, direction, language);
+        const auto runDirection = (logical.bidiLevel & 1u) ? FontDirection::RightToLeft : FontDirection::LeftToRight;
+        run.glyphs = shapeText(run.font, span, runDirection, language, logical.script);
         for (auto& glyph : run.glyphs) glyph.charIndex += static_cast<uint32_t>(run.sourceStart);
-    }
-    result.erase(std::remove_if(result.begin(), result.end(), [](const ShapedFontRun& run) {
-        return run.glyphs.empty();
-    }), result.end());
-    if (direction == ayt::font::ShapingDirection::RightToLeft
-        || (direction == ayt::font::ShapingDirection::Auto
-            && analysis.baseRightToLeft)) {
-        std::reverse(result.begin(), result.end());
+        if (!run.glyphs.empty()) result.push_back(std::move(run));
     }
     return result;
 }

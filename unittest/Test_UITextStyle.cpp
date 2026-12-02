@@ -65,6 +65,89 @@ struct TextHarness {
 
 TEST_SUITE(UITextStyleTests)
 
+TEST_CASE(single_line_keeps_each_bidirectional_script_in_visual_order)
+{
+#if defined(_WIN32)
+    if (!systemFontAvailable()) SKIP_TEST("System font needed for real shaping");
+    TextHarness harness;
+    const bool initialized = harness.init();
+    CHECK(initialized);
+    if (!initialized) return;
+    ayt::ui::IRenderBackend::TextStyle style;
+    style.fontFamily = L"Arial";
+    const auto checkOrder = [&](const std::wstring& text, bool rtl, const std::vector<size_t>& expected) {
+        const auto shaped = harness.ui.shapeText(text, 24, style);
+        CHECK(shaped.rightToLeft == rtl);
+        std::vector<size_t> visual;
+        for (const auto& cluster : shaped.clusters) {
+            visual.push_back(cluster.sourceStart);
+            const bool hebrew = text[cluster.sourceStart] >= L'\u05d0' && text[cluster.sourceStart] <= L'\u05d2';
+            if (text[cluster.sourceStart] != L' ') CHECK((cluster.bidiLevel & 1u) == hebrew);
+        }
+        std::printf("[UiBidi] baseRTL=%d visual:", rtl);
+        for (size_t offset : visual) std::printf(" %zu", offset);
+        std::printf("\n");
+        CHECK(visual == expected);
+    };
+    checkOrder(L"\u05d0\u05d1\u05d2 ABC", true, {4, 5, 6, 3, 2, 1, 0});
+    checkOrder(L"ABC \u05d0\u05d1\u05d2", false, {0, 1, 2, 3, 6, 5, 4});
+#else
+    SKIP_TEST("Arial needed for native shaping regression");
+#endif
+}
+
+TEST_CASE(same_face_latin_prefix_preserves_devanagari_conjunct_shaping)
+{
+#if defined(_WIN32)
+    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\Nirmala.ttf") == INVALID_FILE_ATTRIBUTES
+        && GetFileAttributesW(L"C:\\Windows\\Fonts\\Nirmala.ttc") == INVALID_FILE_ATTRIBUTES)
+        SKIP_TEST("Nirmala UI needed for Indic shaping regression");
+    TextHarness harness;
+    const bool initialized = harness.init();
+    CHECK(initialized);
+    if (!initialized) return;
+    ayt::ui::IRenderBackend::TextStyle style;
+    style.fontFamily = L"Nirmala UI";
+    const std::wstring conjunct = L"\u0915\u094d\u0937\u093f";
+    const auto indic = harness.ui.shapeText(conjunct, 30, style);
+    const auto latin = harness.ui.shapeText(L"A ", 30, style);
+    const auto mixed = harness.ui.shapeText(L"A " + conjunct, 30, style);
+    CHECK(indic.clusters.size() == 1);
+    CHECK(mixed.clusters.size() == latin.clusters.size() + 1);
+    if (!mixed.clusters.empty()) {
+        CHECK(mixed.clusters.back().sourceStart == 2);
+        CHECK(mixed.clusters.back().sourceLength == conjunct.size());
+    }
+    CHECK(std::abs(mixed.metrics.width - latin.metrics.width - indic.metrics.width) < .01f);
+#else
+    SKIP_TEST("Nirmala UI needed for Indic shaping regression");
+#endif
+}
+
+TEST_CASE(wrapped_rtl_measurement_follows_logical_words)
+{
+#if defined(_WIN32)
+    if (!systemFontAvailable()) SKIP_TEST("System font needed for real shaping");
+    TextHarness harness;
+    const bool initialized = harness.init();
+    CHECK(initialized);
+    if (!initialized) return;
+    ayt::ui::IRenderBackend::TextStyle style;
+    style.fontFamily = L"Arial";
+    style.wrapToBounds = true;
+    const std::wstring text=L"\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5";
+    constexpr int size = 24;
+    for (const auto direction : {ayt::ui::TextDirection::Auto, ayt::ui::TextDirection::RightToLeft}) {
+        style.direction = direction;
+        const float lineHeight = harness.ui.measureText(text, size, style).height;
+        CHECK(lineHeight > 0);
+        CHECK(harness.ui.measureText(text, size, style, 23).height == 5 * lineHeight);
+    }
+#else
+    SKIP_TEST("Arial needed for native shaping regression");
+#endif
+}
+
 TEST_CASE(hard_paragraph_boundaries_preserve_empty_ranges_crlf_and_utf_code_units)
 {
     const std::wstring text=L"\nA\r\n\rB\u2028\u2029\U0001f600\n";

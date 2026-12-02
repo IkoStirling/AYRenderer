@@ -46,7 +46,8 @@ public:
                                                   const std::wstring& text);
     std::vector<ayt::font::ShapedGlyph> shapeText(
         ayt::font::IFont* font, const std::wstring& text,
-        ayt::font::ShapingDirection direction, const char* language = nullptr);
+        ayt::font::ShapingDirection direction, const char* language = nullptr,
+        uint32_t script = 0);
 
     struct ShapedFontRun {
         ayt::font::IFont* font = nullptr;
@@ -55,9 +56,8 @@ public:
         std::vector<ayt::font::ShapedGlyph> glyphs;
     };
 
-    // Shapes contiguous grapheme ranges with the first registered face that
-    // covers the entire cluster. The source indices in each returned glyph
-    // are document-relative, not substring-relative.
+    // Shapes contiguous grapheme ranges by font, script and bidi embedding
+    // level. Runs are returned in visual order with source-relative indices.
     std::vector<ShapedFontRun> shapeTextWithFallback(
         ayt::font::IFont* primary, int pixelSize, const std::wstring& text,
         ayt::font::ShapingDirection direction, const char* language = nullptr);

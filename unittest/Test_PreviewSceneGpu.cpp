@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <span>
 #ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -211,12 +212,18 @@ TEST_CASE(wrapped_ui_paragraphs_match_independent_line_draws_across_scale_alignm
     std::filesystem::create_directories(directory);
     const std::wstring combined=L"\nAlpha\r\n\rBeta\u2028中文\u2029العربية\n";
     const std::array<std::wstring,7> reference={L"",L"Alpha",L"",L"Beta",L"中文",L"العربية",L""};
-    const float scales[]={1,1.25f,2};
-    for(unsigned mode=0;mode<3;++mode){
+    const std::wstring rtlParagraph=L"\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5";
+    const std::array<std::wstring,2> rtlReference={L"\u05d0\u05d1\u05d2 ",L"\u05d3\u05d4\u05d5"};
+    const float scales[]={1,1.25f,2,1};
+    for(unsigned mode=0;mode<std::size(scales);++mode){
+        const bool rtl=mode==3;
         const float scale=scales[mode];const uint16_t width=uint16_t(512*scale),height=uint16_t(384*scale);
         renderer.resize(width,height);ui.setFramebufferSize(width,height);ui.setUiScale(scale);
-        Style style;style.wrapToBounds=true;style.valign=static_cast<Style::VAlign>(mode);
-        style.align=static_cast<Style::Align>(mode);style.lineSpacing=mode?4:0;
+        Style style;style.wrapToBounds=true;style.valign=rtl?Style::VAlign::Top:static_cast<Style::VAlign>(mode);
+        style.align=rtl?Style::Align::Right:static_cast<Style::Align>(mode);style.lineSpacing=mode?4:0;
+        if(rtl){style.fontFamily=L"Arial";style.direction=ayt::ui::TextDirection::RightToLeft;}
+        const std::span<const std::wstring> expected = rtl ? std::span<const std::wstring>(rtlReference)
+                                                           : std::span<const std::wstring>(reference);
         style.color={.9f,.95f,1,1};
         if(mode==2){style.outlineWidth=1;style.outlineColor={.1f,.3f,.5f,1};
             style.shadowOffset={1,2};style.shadowColor={.8f,.1f,.15f,1};}
@@ -224,21 +231,24 @@ TEST_CASE(wrapped_ui_paragraphs_match_independent_line_draws_across_scale_alignm
         const auto one=ui.measureText(L"M",fontSize,style);CHECK(one.height>0);
         // Independent reference: the known seven logical lines and explicit
         // block alignment; the actual paragraph layout/measure API is unused.
-        const float block=one.height*reference.size()+style.lineSpacing*(reference.size()-1);
+        const float block=one.height*expected.size()+style.lineSpacing*(expected.size()-1);
         const float unused=std::max(0.f,340-block);
         const float startY=20+(style.valign==Style::VAlign::Top?0:
             style.valign==Style::VAlign::Middle?unused*.5f:unused);
+        const float wrapWidth=rtl?std::max(ui.measureText(rtlReference[0],fontSize,style).width,
+                                         ui.measureText(rtlReference[1],fontSize,style).width)+.1f:240.f;
         const auto path=directory/("paragraph-"+std::to_string(mode)+".png");
         for(int frame=0;frame<18;++frame){
             ClearDesc clear;clear.r=.025f;clear.g=.035f;clear.b=.05f;
             renderer.beginCompositeFrame(clear,width,height);renderer.render(RenderScene{});
             ui.beginFrame();ui.beginCanvas({0,0,512,384});
             if(mode==2)ui.pushClip({0,16,512,320});
-            ui.drawText({8,20,248,360},combined,fontSize,style);
-            auto manual=style;manual.wrapToBounds=false;manual.valign=Style::VAlign::Top;
-            for(size_t line=0;line<reference.size();++line){
+            ui.drawText({8,20,8+wrapWidth,360},rtl?rtlParagraph:combined,fontSize,style);
+            // Keep the same effect clipping policy while drawing the known lines separately.
+            auto manual=style;manual.valign=Style::VAlign::Top;
+            for(size_t line=0;line<expected.size();++line){
                 const float y=startY+line*(one.height+style.lineSpacing);
-                ui.drawText({264,y,504,y+one.height},reference[line],fontSize,manual);
+                ui.drawText({264,y,264+wrapWidth,y+one.height},expected[line],fontSize,manual);
             }
             if(mode==2)ui.popClip();
             ui.endCanvas();ui.endFrame();

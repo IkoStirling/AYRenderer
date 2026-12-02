@@ -975,6 +975,108 @@ ayt::font::ShapingDirection toFontDirection(ayt::ui::TextDirection direction)
     }
 }
 
+struct UiTextLayout {
+    using FontRuns = std::vector<detail::BgfxFontAtlas::ShapedFontRun>;
+    struct Advance {
+        size_t sourceStart;
+        float width;
+        bool breakAfter;
+    };
+
+    detail::BgfxFontAtlas& atlas;
+    ayt::font::IFont& font;
+    const ayt::ui::IRenderBackend::TextStyle& style;
+    int rasterSize;
+    float scale;
+    float fallbackAdvance;
+
+    std::vector<Advance> advances(const std::wstring& text, const FontRuns& runs) const
+    {
+        std::vector<Advance> result;
+        for (const auto& run : runs) {
+            for (size_t begin = 0; begin < run.glyphs.size();) {
+                size_t end = begin;
+                float width = 0;
+                do {
+                    width += static_cast<float>(run.glyphs[end].xAdvance) / (64.f * scale);
+                    ++end;
+                } while (end < run.glyphs.size()
+                         && run.glyphs[end].charIndex == run.glyphs[begin].charIndex);
+                const auto index = std::min<size_t>(run.glyphs[begin].charIndex, text.size() - 1);
+                result.push_back({index, width + style.letterSpacing, text[index] == L' ' || text[index] == L'\t'});
+                begin = end;
+            }
+        }
+        if (!result.empty() || text.empty()) return result;
+
+        const auto analysis = ayt::ui::analyzeUnicodeText(text, style.direction);
+        for (const auto& cluster : analysis.clusters) {
+            float width = 0;
+            size_t index = cluster.textStart;
+            const size_t end = cluster.textStart + cluster.textLength;
+            while (index < end) {
+                auto* glyph = font.getGlyph(nextTextCodePoint(text, index));
+                width += glyph ? float(glyph->metrics.advance) / scale : fallbackAdvance;
+            }
+            result.push_back({cluster.textStart, width + style.letterSpacing, cluster.whitespace});
+        }
+        return result;
+    }
+
+    template<class Emit>
+    void forEachLine(const std::wstring& text, bool multiline, float maxWidth, Emit&& emit) const
+    {
+        const char* language = style.language.empty() ? nullptr : style.language.c_str();
+        const auto widthOf = [](const std::vector<Advance>& clusters) {
+            float width = 0;
+            for (const auto& cluster : clusters) width += cluster.width;
+            return width;
+        };
+        detail::forEachUiTextParagraph(text, multiline, [&](auto range) {
+            std::wstring owned;
+            const auto& paragraph = range.begin == 0 && range.end == text.size() ? text
+                : (owned = text.substr(range.begin, range.end - range.begin));
+            auto direction = toFontDirection(style.direction);
+            const auto shaped = atlas.shapeTextWithFallback(&font, rasterSize, paragraph, direction, language);
+            auto clusters = advances(paragraph, shaped);
+            const float paragraphWidth = widthOf(clusters);
+            if (maxWidth <= 0 || paragraphWidth <= maxWidth || clusters.size() <= 1) {
+                emit(paragraph, shaped, paragraphWidth);
+                return;
+            }
+
+            // HarfBuzz returns visual glyphs. Choose line breaks in the logical
+            // source, then shape the selected source range in visual order.
+            std::sort(clusters.begin(), clusters.end(), [](const Advance& lhs, const Advance& rhs) {
+                return lhs.sourceStart < rhs.sourceStart;
+            });
+            std::vector<float> widths;
+            std::vector<bool> breakAfter;
+            widths.reserve(clusters.size());
+            breakAfter.reserve(clusters.size());
+            for (const auto& cluster : clusters) {
+                widths.push_back(cluster.width);
+                breakAfter.push_back(cluster.breakAfter);
+            }
+            std::vector<UiTextLineRange> lines;
+            uiTextWrapToLines(widths.data(), breakAfter, static_cast<int>(widths.size()), maxWidth, 0, lines);
+            if (direction == ayt::font::ShapingDirection::Auto) {
+                const auto analysis = ayt::ui::analyzeUnicodeText(paragraph, style.direction);
+                direction = analysis.baseRightToLeft ? ayt::font::ShapingDirection::RightToLeft
+                                                     : ayt::font::ShapingDirection::LeftToRight;
+            }
+            for (const auto& line : lines) {
+                const size_t begin = line.begin == 0 ? 0 : clusters[line.begin].sourceStart;
+                const size_t end = size_t(line.end) == clusters.size()
+                    ? paragraph.size() : clusters[line.end].sourceStart;
+                const auto content = paragraph.substr(begin, end - begin);
+                const auto lineRuns = atlas.shapeTextWithFallback(&font, rasterSize, content, direction, language);
+                emit(content, lineRuns, widthOf(advances(content, lineRuns)));
+            }
+        });
+    }
+};
+
 uint64_t blendStateBits(ayt::ui::BlendMode mode)
 {
     uint64_t bits = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
@@ -3659,62 +3761,14 @@ ayt::ui::IRenderBackend::TextMetrics UIRenderBackend::measureText(
         return out;
     }
 
-    // Split before shaping so paragraph direction and hard separators cannot
-    // leak into a neighboring line. The unconstrained legacy route stays one
-    // span. Reuse the same cluster wrapping helper as drawText.
-    const char* language = style.language.empty() ? nullptr : style.language.c_str();
     const float lineHeight = out.height;
     size_t lineCount = 0;
-    detail::forEachUiTextParagraph(text, style.wrapToBounds || maxWidth > 0, [&](auto range) {
-        if (range.begin == range.end) {
+    const UiTextLayout layout{*atlas, *font, style, rasterSize, scale, lineHeight * .25f};
+    layout.forEachLine(text, style.wrapToBounds || maxWidth > 0, maxWidth,
+        [&](const std::wstring&, const UiTextLayout::FontRuns&, float width) {
             ++lineCount;
-            return;
-        }
-        std::wstring ownedParagraph;
-        const auto& paragraph = range.begin == 0 && range.end == text.size() ? text
-            : (ownedParagraph = text.substr(range.begin, range.end - range.begin));
-        const auto shapedRuns = atlas->shapeTextWithFallback(
-            font, rasterSize, paragraph, toFontDirection(style.direction), language);
-        std::vector<float> advances;
-        std::vector<bool> spaces;
-        for (const auto& run : shapedRuns) {
-            for (size_t begin = 0; begin < run.glyphs.size();) {
-                size_t end = begin;
-                float advance = 0;
-                do {
-                    advance += static_cast<float>(run.glyphs[end].xAdvance) / (64.f * scale);
-                    ++end;
-                } while (end < run.glyphs.size()
-                    && run.glyphs[end].charIndex == run.glyphs[begin].charIndex);
-                const auto index = std::min<size_t>(run.glyphs[begin].charIndex, paragraph.size() - 1);
-                advances.push_back(advance + style.letterSpacing);
-                spaces.push_back(paragraph[index] == L' ' || paragraph[index] == L'\t');
-                begin = end;
-            }
-        }
-        if (advances.empty()) {
-            const auto analysis = ayt::ui::analyzeUnicodeText(paragraph, style.direction);
-            for (const auto& cluster : analysis.clusters) {
-                float advance = 0;
-                size_t index = cluster.textStart;
-                const size_t end = cluster.textStart + cluster.textLength;
-                while (index < end) {
-                    auto* glyph = font->getGlyph(nextTextCodePoint(paragraph, index));
-                    advance += glyph ? float(glyph->metrics.advance) / scale : lineHeight * .25f;
-                }
-                advances.push_back(advance + style.letterSpacing);
-                spaces.push_back(cluster.whitespace);
-            }
-        }
-        std::vector<UiTextLineRange> lines;
-        uiTextWrapToLines(advances.data(), spaces, static_cast<int>(advances.size()), maxWidth, 0, lines);
-        if (lines.empty()) {
-            ++lineCount;
-        } else {
-            lineCount += lines.size();
-            for (const auto& line : lines) out.width = std::max(out.width, line.width);
-        }
-    });
+            out.width = std::max(out.width, width);
+        });
     if (lineCount) out.height = lineHeight + (lineCount - 1) * (lineHeight + style.lineSpacing);
     return out;
 }
@@ -3750,7 +3804,7 @@ ayt::ui::IRenderBackend::ShapedText UIRenderBackend::shapeText(
         return ayt::ui::IRenderBackend::shapeText(text, fontSize, style);
     }
 
-    const ayt::ui::UnicodeTextAnalysis analysis =
+    const auto analysis =
         ayt::ui::analyzeUnicodeText(text, style.direction);
     out.rightToLeft = style.direction == ayt::ui::TextDirection::RightToLeft
         || (style.direction == ayt::ui::TextDirection::Auto && analysis.baseRightToLeft);
@@ -3783,9 +3837,14 @@ ayt::ui::IRenderBackend::ShapedText UIRenderBackend::shapeText(
         }
         advance += letterSpacing;
         const float nextPen = pen + advance;
+        const auto unicodeCluster = std::lower_bound(analysis.clusters.begin(), analysis.clusters.end(), start,
+            [](const ayt::ui::UnicodeTextCluster& cluster, size_t source) {
+                return cluster.textStart + cluster.textLength <= source;
+            });
+        const uint8_t level = unicodeCluster == analysis.clusters.end()
+            ? static_cast<uint8_t>(out.rightToLeft) : unicodeCluster->bidiLevel;
         out.clusters.push_back({start, sourceLength(start),
-                                std::min(pen, nextPen), std::max(pen, nextPen),
-                                static_cast<uint8_t>(out.rightToLeft ? 1u : 0u)});
+                                std::min(pen, nextPen), std::max(pen, nextPen), level});
         pen = nextPen;
         begin = end;
     }
@@ -3876,125 +3935,61 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
     const float boundsW = bounds.maxX - bounds.minX;
     const float boundsH = bounds.maxY - bounds.minY;
 
-    // Per-glyph run data: glyph + HB offsets + advance (px). One array
-    // feeds measuring, wrapping and emitting, so line widths and pen
-    // positions can never diverge.
     struct GlyphRun {
         ayt::font::GlyphInfo* glyph;
         uint16_t atlasIdx;
         float xOff;
         float yOff;
         float xAdv;
-        bool  space;
-        bool  clusterEnd;
+        bool clusterEnd;
     };
     std::vector<GlyphRun> runs;
     runs.reserve(text.size());
-    std::vector<detail::UiTextParagraphRange> paragraphRuns;
-    const char* language = style.language.empty() ? nullptr : style.language.c_str();
-    detail::forEachUiTextParagraph(text, style.wrapToBounds, [&](auto range) {
-        const size_t begin = runs.size();
-        if (range.begin != range.end) {
-            std::wstring ownedParagraph;
-            const auto& paragraph = range.begin == 0 && range.end == text.size() ? text
-                : (ownedParagraph = text.substr(range.begin, range.end - range.begin));
-            const auto shapedFontRuns = _fontAtlas->shapeTextWithFallback(
-                font, rasterSize, paragraph, toFontDirection(style.direction), language);
-            if (!shapedFontRuns.empty()) {
-                for (const auto& fontRun : shapedFontRuns) {
-                    _fontAtlas->prepareShapedGlyphs(fontRun.font, rasterSize, fontRun.glyphs);
-                    syncTextAtlasIfNeeded(fontRun.font);
-                    for (size_t index = 0; index < fontRun.glyphs.size(); ++index) {
-                        const auto& sg = fontRun.glyphs[index];
-                        const size_t ci = std::min<size_t>(sg.charIndex, paragraph.size() - 1);
-                        auto* glyph = fontRun.font->getGlyphByIndex(sg.glyphIndex);
-                        const uint16_t texture = glyph
-                            ? _fontAtlas->atlasTextureIdx(fontRun.font, glyph->atlasPage)
-                            : detail::UiGpuContext::kInvalidIdx;
-                        runs.push_back({glyph, texture,
-                            float(sg.xOffset) / (64.f * scale), float(sg.yOffset) / (64.f * scale),
-                            float(sg.xAdvance) / (64.f * scale), paragraph[ci] == L' ' || paragraph[ci] == L'\t',
-                            index + 1 == fontRun.glyphs.size()
-                                || fontRun.glyphs[index + 1].charIndex != sg.charIndex});
-                    }
+    std::vector<UiTextLineRange> lines;
+    const float ls = static_cast<float>(style.letterSpacing);
+    const UiTextLayout layout{*_fontAtlas, *font, style, rasterSize, scale, (metrics.lineHeight / scale) * .25f};
+    layout.forEachLine(text, style.wrapToBounds, style.wrapToBounds ? boundsW : 0.0f,
+        [&](const std::wstring& line, const UiTextLayout::FontRuns& shaped, const float width) {
+            const int begin = static_cast<int>(runs.size());
+            for (const auto& fontRun : shaped) {
+                _fontAtlas->prepareShapedGlyphs(fontRun.font, rasterSize, fontRun.glyphs);
+                syncTextAtlasIfNeeded(fontRun.font);
+                for (size_t index = 0; index < fontRun.glyphs.size(); ++index) {
+                    const auto& sg = fontRun.glyphs[index];
+                    auto* glyph = fontRun.font->getGlyphByIndex(sg.glyphIndex);
+                    const uint16_t texture = glyph
+                        ? _fontAtlas->atlasTextureIdx(fontRun.font, glyph->atlasPage)
+                        : detail::UiGpuContext::kInvalidIdx;
+                    runs.push_back({glyph, texture,
+                        float(sg.xOffset) / (64.f * scale), float(sg.yOffset) / (64.f * scale),
+                        float(sg.xAdvance) / (64.f * scale),
+                        index + 1 == fontRun.glyphs.size()
+                            || fontRun.glyphs[index + 1].charIndex != sg.charIndex});
                 }
-            } else {
-                _fontAtlas->prepareGlyphs(font, rasterSize, paragraph);
+            }
+            if (shaped.empty() && !line.empty()) {
+                _fontAtlas->prepareGlyphs(font, rasterSize, line);
                 syncTextAtlasIfNeeded(font);
-                const auto analysis = ayt::ui::analyzeUnicodeText(paragraph, style.direction);
-                for (const auto& cluster : analysis.clusters) {
+                const auto analysis = ayt::ui::analyzeUnicodeText(line, style.direction);
+                const auto order = ayt::ui::reorderUnicodeClusters(analysis, 0, analysis.clusters.size());
+                for (const size_t clusterIndex : order) {
+                    const auto& cluster = analysis.clusters[clusterIndex];
                     size_t index = cluster.textStart;
                     const size_t end = cluster.textStart + cluster.textLength;
                     while (index < end) {
-                        auto* glyph = font->getGlyph(nextTextCodePoint(paragraph, index));
+                        auto* glyph = font->getGlyph(nextTextCodePoint(line, index));
                         const uint16_t texture = glyph
                             ? _fontAtlas->atlasTextureIdx(font, glyph->atlasPage)
                             : detail::UiGpuContext::kInvalidIdx;
                         runs.push_back({glyph, texture, 0, 0,
-                            glyph ? float(glyph->metrics.advance) / scale : (metrics.lineHeight / scale) * .25f,
-                            cluster.whitespace, index == end});
+                            glyph ? float(glyph->metrics.advance) / scale : layout.fallbackAdvance,
+                            index == end});
                     }
                 }
             }
-        }
-        paragraphRuns.push_back({begin, runs.size()});
-    });
-    const size_t n = runs.size();
-    if (n == 0) {
-        return;
-    }
-
-    const float ls = static_cast<float>(style.letterSpacing);
-
-    // Wrap shaping clusters, never individual glyphs: a ligature, emoji ZWJ
-    // sequence or Arabic joining cluster is indivisible. Letter spacing is
-    // also applied once per cluster, matching shapeText()/measureText().
-    struct TextClusterRun {
-        int begin = 0;
-        int end = 0;
-        float width = 0.0f;
-        bool space = false;
-    };
-    std::vector<UiTextLineRange> lines;
-    for (const auto& paragraph : paragraphRuns) {
-        if (paragraph.begin == paragraph.end) {
-            lines.push_back({int(paragraph.begin), int(paragraph.end), 0});
-            continue;
-        }
-        std::vector<TextClusterRun> clusters;
-        for (size_t begin = paragraph.begin; begin < paragraph.end;) {
-            size_t end = begin;
-            float width = 0.0f;
-            do {
-                width += runs[end].xAdv;
-                ++end;
-            } while (end < paragraph.end && !runs[end - 1u].clusterEnd);
-            width += ls;
-            clusters.push_back({static_cast<int>(begin), static_cast<int>(end), width, runs[begin].space});
-            begin = end;
-        }
-        std::vector<float> clusterAdvances;
-        std::vector<bool> clusterSpaces;
-        clusterAdvances.reserve(clusters.size());
-        clusterSpaces.reserve(clusters.size());
-        for (const TextClusterRun& cluster : clusters) {
-            clusterAdvances.push_back(cluster.width);
-            clusterSpaces.push_back(cluster.space);
-        }
-        if (style.wrapToBounds && boundsW > 0.0f
-            && uiTextLineWidth(clusterAdvances.data(), static_cast<int>(clusters.size()), 0.0f) > boundsW) {
-            std::vector<UiTextLineRange> clusterLines;
-            uiTextWrapToLines(clusterAdvances.data(), clusterSpaces,
-                static_cast<int>(clusters.size()), boundsW, 0.0f, clusterLines);
-            for (const UiTextLineRange& line : clusterLines) {
-                lines.push_back({clusters[static_cast<size_t>(line.begin)].begin,
-                    clusters[static_cast<size_t>(line.end - 1)].end, line.width});
-            }
-        } else {
-            lines.push_back({static_cast<int>(paragraph.begin), static_cast<int>(paragraph.end),
-                uiTextLineWidth(clusterAdvances.data(), static_cast<int>(clusters.size()), 0.0f)});
-        }
-    }
+            lines.push_back({begin, static_cast<int>(runs.size()), width});
+        });
+    if (runs.empty()) return;
 
     // Block layout: lines sit at lineHeight + lineSpacing stride; VAlign
     // positions the whole block (blockH > boundsH clamps top-aligned).
