@@ -168,6 +168,8 @@ material SpriteNearest {
 // Chunk-mesh variants sample baked atlas UVs directly. `atlasTexel.xy` is the
 // inverse atlas size uploaded per draw. The 4/9-tap variants are opt-in quality
 // filters for scaled/rotated presentation; Linear is the normal default.
+// Multi-tap chunk meshes also pass the tile's inclusive texel-center UV bounds
+// in Color0 as (uMin, vMin, uMax, vMax), repeated at every corner.
 inline constexpr const char* kTilemapChunkNearestPhoskiaSource = R"(
 material TilemapChunkNearest {
     texture2d albedoMap
@@ -207,6 +209,9 @@ material TilemapChunkLinear {
 )";
 
 inline constexpr const char* kTilemapChunk4TapPhoskiaSource = R"(
+fn clampTileUv(uv:vec2, bounds:vec4):vec2 {
+    return vec2(clamp(uv.x, bounds.x, bounds.z), clamp(uv.y, bounds.y, bounds.w))
+}
 material TilemapChunk4Tap {
     texture2d albedoMap
     uniform vec4 atlasTexel
@@ -214,22 +219,28 @@ material TilemapChunk4Tap {
     vertex {
         in pos : position
         in uv : texcoord
+        in tileBounds : color
         out uvOut : texcoord = uv
+        out boundsOut : color = tileBounds
         return modelViewProjection * vec4(pos, 1.0)
     }
     fragment {
         in uvOut : texcoord
+        in boundsOut : color
         let d = atlasTexel.xy * 0.25
-        let c = sample(albedoMap, uvOut + vec2(-d.x, -d.y))
-              + sample(albedoMap, uvOut + vec2( d.x, -d.y))
-              + sample(albedoMap, uvOut + vec2(-d.x,  d.y))
-              + sample(albedoMap, uvOut + vec2( d.x,  d.y))
+        let c = sample(albedoMap, clampTileUv(uvOut + vec2(-d.x, -d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( d.x, -d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2(-d.x,  d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( d.x,  d.y), boundsOut))
         return c * 0.25 * tint
     }
 }
 )";
 
 inline constexpr const char* kTilemapChunk9TapPhoskiaSource = R"(
+fn clampTileUv(uv:vec2, bounds:vec4):vec2 {
+    return vec2(clamp(uv.x, bounds.x, bounds.z), clamp(uv.y, bounds.y, bounds.w))
+}
 material TilemapChunk9Tap {
     texture2d albedoMap
     uniform vec4 atlasTexel
@@ -237,21 +248,24 @@ material TilemapChunk9Tap {
     vertex {
         in pos : position
         in uv : texcoord
+        in tileBounds : color
         out uvOut : texcoord = uv
+        out boundsOut : color = tileBounds
         return modelViewProjection * vec4(pos, 1.0)
     }
     fragment {
         in uvOut : texcoord
+        in boundsOut : color
         let d = atlasTexel.xy * 0.3333333
-        let c = sample(albedoMap, uvOut + vec2(-d.x, -d.y))
-              + sample(albedoMap, uvOut + vec2( 0.0, -d.y))
-              + sample(albedoMap, uvOut + vec2( d.x, -d.y))
-              + sample(albedoMap, uvOut + vec2(-d.x,  0.0))
-              + sample(albedoMap, uvOut)
-              + sample(albedoMap, uvOut + vec2( d.x,  0.0))
-              + sample(albedoMap, uvOut + vec2(-d.x,  d.y))
-              + sample(albedoMap, uvOut + vec2( 0.0,  d.y))
-              + sample(albedoMap, uvOut + vec2( d.x,  d.y))
+        let c = sample(albedoMap, clampTileUv(uvOut + vec2(-d.x, -d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( 0.0, -d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( d.x, -d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2(-d.x,  0.0), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut, boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( d.x,  0.0), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2(-d.x,  d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( 0.0,  d.y), boundsOut))
+              + sample(albedoMap, clampTileUv(uvOut + vec2( d.x,  d.y), boundsOut))
         return c * 0.1111111 * tint
     }
 }
