@@ -40,6 +40,8 @@ struct FrameDrawLists {
     std::vector<const DrawItem*> opaque3D;
     std::vector<const DrawItem*> gbufferOpaque;
     std::vector<SortedTransparentItem> transparent3D;
+    // Opaque WorldLit2D items first, followed by authored depth-tested shadows.
+    // Both sections follow packedSortKey and preserve submission order at ties.
     std::vector<const DrawItem*> worldLit2D;
     std::vector<const DrawItem*> overlay2D;
     std::vector<const DrawItem*> shadowCasters;

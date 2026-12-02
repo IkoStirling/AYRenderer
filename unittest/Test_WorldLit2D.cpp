@@ -10,6 +10,7 @@
 #include "AYShader/ShadercDriver.h"
 
 #include "detail/Draw2D.h"
+#include "detail/FrameDrawLists.h"
 #include "detail/Forward2DOpaquePass.h"
 #include "detail/GBufferPass.h"
 #include "detail/WorldLit2DMaterialSource.h"
@@ -79,7 +80,8 @@ TEST_CASE(render_domain_and_alpha_mode_values_are_append_only)
 
     CHECK(static_cast<uint8_t>(RenderDomain2D::SceneOverlay) == 0u);
     CHECK(static_cast<uint8_t>(RenderDomain2D::WorldLit) == 1u);
-    CHECK(static_cast<uint8_t>(RenderDomain2D::Count) == 2u);
+    CHECK(static_cast<uint8_t>(RenderDomain2D::WorldLitSemanticShadow) == 2u);
+    CHECK(static_cast<uint8_t>(RenderDomain2D::Count) == 3u);
     CHECK(static_cast<uint8_t>(Material2DAlphaMode::Opaque) == 0u);
     CHECK(static_cast<uint8_t>(Material2DAlphaMode::Cutout) == 1u);
     CHECK(static_cast<uint8_t>(Material2DAlphaMode::Blend) == 2u);
@@ -150,6 +152,50 @@ TEST_CASE(world_lit_2d_gbuffer_source_generates_valid_ir)
         ayt::shader::phoskia::CompileOptions{}, ir, errors);
     CHECK(success);
     CHECK(errors.empty());
+}
+
+TEST_CASE(world_lit_shadow_is_sorted_after_opaque_2d_and_kept_out_of_3d_lists)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    RenderScene scene;
+    std::unordered_map<uint64_t, GpuMesh> meshes;
+    std::unordered_map<uint64_t, GpuMaterial> materials;
+    materials[2].blendMode = BlendMode::Alpha;
+    materials[3].blendMode = BlendMode::Alpha;
+    DrawPayload2D opaque;
+    opaque.renderDomain = RenderDomain2D::WorldLit;
+    opaque.packedSortKey = 10;
+    DrawPayload2D topShadow;
+    topShadow.renderDomain = RenderDomain2D::WorldLitSemanticShadow;
+    topShadow.packedSortKey = 2;
+    DrawPayload2D bottomShadow = topShadow;
+    bottomShadow.packedSortKey = 1;
+    DrawItem item;
+    item.mesh = {1};
+    item.material = {2};
+    item.payload = &topShadow;
+    scene.add(item);
+    item.material = {1};
+    item.payload = &opaque;
+    materials[1].blendMode = BlendMode::Opaque;
+    scene.add(item);
+    item.material = {2};
+    item.payload = &bottomShadow;
+    scene.add(item);
+    item.material = {3};
+    item.payload = nullptr;
+    scene.add(item);
+
+    FrameDrawLists output;
+    buildFrameDrawLists(scene, meshes, materials, FrameContext{}, output);
+    CHECK(output.gbufferOpaque == (std::vector<const DrawItem*>{&scene.items()[1]}));
+    CHECK(output.worldLit2D == (std::vector<const DrawItem*>{&scene.items()[1], &scene.items()[2], &scene.items()[0]}));
+    CHECK(output.stats.worldLit2D == 1);
+    CHECK(output.overlay2D.empty());
+    CHECK(output.shadowCasters == (std::vector<const DrawItem*>{&scene.items()[1]}));
+    CHECK(output.transparent3D.size() == 1);
+    if (!output.transparent3D.empty()) CHECK(output.transparent3D.front().item == &scene.items()[3]);
 }
 
 TEST_CASE(world_lit_2d_material_source_generates_valid_ir)

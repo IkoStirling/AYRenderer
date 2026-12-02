@@ -18,6 +18,12 @@ inline bool isWorldLit2DItem(const DrawItem& item) noexcept
         && item.payload->renderDomain == RenderDomain2D::WorldLit;
 }
 
+inline bool isWorldLitSemanticShadowItem(const DrawItem& item) noexcept
+{
+    return item.payload != nullptr
+        && item.payload->renderDomain == RenderDomain2D::WorldLitSemanticShadow;
+}
+
 // Shadow rendering shares the perspective world domain. Ordinary 3D items
 // and WorldLit2D participate; camera-overlay geometry must never affect either
 // caster submission or the scene-fit light frustum.

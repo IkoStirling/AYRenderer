@@ -155,6 +155,13 @@ void buildFrameDrawLists(
             ayt::render::isTransparentBlendMode(material.blendMode);
         const bool worldLit2D = isWorldLit2DItem(item);
 
+        if (isWorldLitSemanticShadowItem(item)) {
+            if (material.blendMode == BlendMode::Alpha && !item.outlineHull) {
+                output.worldLit2D.push_back(&item);
+            }
+            continue;
+        }
+
         if (isShadowDomainItem(item)
             && (castsShadow(item.shadowFlags)
                 || receivesShadow(item.shadowFlags))) {
@@ -206,6 +213,9 @@ void buildFrameDrawLists(
     // relative order and depth behavior in the GBuffer stream.
     std::stable_sort(output.worldLit2D.begin(), output.worldLit2D.end(),
         [](const DrawItem* lhs, const DrawItem* rhs) {
+            const bool lhsShadow = isWorldLitSemanticShadowItem(*lhs);
+            const bool rhsShadow = isWorldLitSemanticShadowItem(*rhs);
+            if (lhsShadow != rhsShadow) return !lhsShadow;
             return lhs->payload->packedSortKey < rhs->payload->packedSortKey;
         });
     size_t nextWorldLit2D = 0;
@@ -224,8 +234,7 @@ void buildFrameDrawLists(
     output.stats.opaque3D = static_cast<uint32_t>(output.opaque3D.size());
     output.stats.transparent3D =
         static_cast<uint32_t>(output.transparent3D.size());
-    output.stats.worldLit2D =
-        static_cast<uint32_t>(output.worldLit2D.size());
+    output.stats.worldLit2D = static_cast<uint32_t>(nextWorldLit2D);
     output.stats.overlay2D = static_cast<uint32_t>(output.overlay2D.size());
     output.stats.shadowCasters =
         static_cast<uint32_t>(output.shadowCasters.size());

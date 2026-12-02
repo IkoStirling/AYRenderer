@@ -10,6 +10,7 @@
 #include "detail/GBufferPass.h"
 #include "detail/SkyboxPass.h"
 #include "detail/DepthHazePass.h"
+#include "detail/Draw2D.h"
 #include "detail/FrameDrawLists.h"
 #include "detail/RenderResourceBlackboard.h"
 #include "detail/SceneColorPipeline.h"
@@ -132,6 +133,29 @@ uint64_t selectionCompositeState() noexcept
 }
 
 namespace {
+bool submitWorldLitSemanticShadow(PassExecContext& ctx, const DrawItem& item, uint8_t viewId)
+{
+    const auto mesh = ctx.meshes.find(item.mesh.id);
+    const auto material = ctx.materials.find(item.material.id);
+    if (mesh == ctx.meshes.end() || material == ctx.materials.end() || !material->second.shader.isValid()
+        || !BGFXAdapter::isValid(mesh->second.vertexBuffer) || !BGFXAdapter::isValid(mesh->second.indexBuffer)) {
+        return false;
+    }
+    const auto range = resolveDrawIndexRange(item, mesh->second);
+    if (range.indexCount == 0) return false;
+
+    ctx.adapter.setTransform(item.world);
+    ctx.adapter.setVertexBuffer(mesh->second.vertexBuffer);
+    (void)bindDrawIndexBuffer(ctx.adapter, mesh->second, range, false);
+    ctx.adapter.setState(transparentDrawState(BlendMode::Alpha, false, true, false));
+    upload2DDrawUniforms(material->second.shader, *item.payload);
+    shader::DrawCallContext draw;
+    draw.viewId = viewId;
+    draw.state = 0;
+    material->second.shader.submit(draw);
+    return true;
+}
+
 bool performancePbrMaterial(const GpuMaterial& material){
     return material.materialModel==MaterialModel::StandardLit
         &&material.shader.getUniformBinding("baseColor")!=shader::InvalidBinding
@@ -671,11 +695,18 @@ uint32_t TransparentPass::execute(PassExecContext& ctx)
     const FrameDrawLists& drawLists =
         resolveFrameDrawLists(ctx, fallbackDrawLists);
     const auto& sortedItems = drawLists.transparent3D;
+    const auto& worldItems = drawLists.worldLit2D;
+    const auto firstWorldShadow = deferredLitComposite
+        ? std::partition_point(worldItems.begin(), worldItems.end(), [](const DrawItem* item) {
+            return !isWorldLitSemanticShadowItem(*item);
+        })
+        : worldItems.end();
     const auto& allOutlineItems = drawLists.selectionOutlines;
     static const std::vector<const DrawItem*> kNoOutlineItems;
     const auto& outlineItems = outlineEnabled
         ? allOutlineItems : kNoOutlineItems;
-    if (sortedItems.empty() && outlineItems.empty() && _debugDraw.debugLines().empty()) {
+    if (sortedItems.empty() && firstWorldShadow == worldItems.end()
+        && outlineItems.empty() && _debugDraw.debugLines().empty()) {
         return 0;
     }
 
@@ -709,6 +740,11 @@ uint32_t TransparentPass::execute(PassExecContext& ctx)
         adapter.setViewRect(viewId, 0, 0, viewportWidth, viewportHeight);
     } else {
         adapter.setViewRect(viewId, viewportX, viewportY, viewportWidth, viewportHeight);
+    }
+    // Apply authored 2D coverage to lit world color before scene transparency.
+    // The borrowed opaque depth prevents shadows from tinting foreground objects.
+    for (auto item = firstWorldShadow; item != worldItems.end(); ++item) {
+        drawCount += submitWorldLitSemanticShadow(ctx, **item, viewId) ? 1u : 0u;
     }
     static uint32_t s_orderLogFrames = 0;
     if (s_orderLogFrames < 3) {

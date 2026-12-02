@@ -55,6 +55,8 @@ enum class MaterialModel : uint8_t {
 enum class RenderDomain2D : uint8_t {
     SceneOverlay = 0,
     WorldLit     = 1,
+    /// Authored tilemap shadow applied over lit world color with read-only depth.
+    WorldLitSemanticShadow = 2,
     Count,
 };
 
