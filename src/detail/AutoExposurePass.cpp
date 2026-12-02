@@ -113,7 +113,7 @@ uint32_t AutoExposurePass::execute(PassExecContext& ctx)
 
     configureFullscreenPassView(ctx.adapter, kViewId, writeFbo(), 0, 0, 1, 1);
     const float dt = _lastTimeSeconds >= 0.0f
-        ? std::clamp(ctx.frame.timeSeconds - _lastTimeSeconds, 0.0f, 0.1f)
+        ? std::max(0.0f, ctx.frame.timeSeconds - _lastTimeSeconds)
         : 0.0f;
     _lastTimeSeconds = ctx.frame.timeSeconds;
     const float range[4] = {_keyValue, _minimum, _maximum, 0.0f};
