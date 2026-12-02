@@ -324,9 +324,9 @@ bool EmissivePointCloud::append(Renderer& renderer,RenderScene& scene,std::span<
             instancing?kEmissivePointInstancedPhoskiaSource:kParticlePhoskiaSource,
             instancing?"emissive_point_instanced_material_v1":"emissive_point_material_v1");
         renderer.setMaterialTexture(material,"albedoMap",_texture);
-        renderer.setMaterialBlendMode(material,BlendMode::Additive);
         renderer.setMaterialSurfaceProperties(material,2,0,true);
         renderer.setMaterialModel(material,MaterialModel::Unlit);
+        renderer.setMaterialBlendMode(material,BlendMode::Additive);
     }
     if(!_quad.isValid())_quad=renderer.createUnitQuad();
     if(!_texture.isValid()||!material.isValid()||!_quad.isValid()){if(error)*error="Point cloud GPU assets unavailable";return false;}

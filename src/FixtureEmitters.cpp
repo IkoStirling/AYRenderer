@@ -116,8 +116,9 @@ bool FixtureEmitters::append(Renderer& renderer,RenderScene& scene,std::span<con
     }
     if(!_material.isValid()){
         _material=renderer.createMaterialFromPhoskia(kParticlePhoskiaSource,"fixture_aperture_hdr_v1");
-        renderer.setMaterialTexture(_material,"albedoMap",_texture);renderer.setMaterialBlendMode(_material,BlendMode::Additive);
+        renderer.setMaterialTexture(_material,"albedoMap",_texture);
         renderer.setMaterialSurfaceProperties(_material,2,0,true);renderer.setMaterialModel(_material,MaterialModel::Unlit);
+        renderer.setMaterialBlendMode(_material,BlendMode::Additive);
     }
     if(!_quad.isValid())_quad=renderer.createUnitQuad();
     if(!_texture.isValid()||!_material.isValid()||!_quad.isValid()){if(error)*error="Fixture emitter GPU assets unavailable";return false;}
