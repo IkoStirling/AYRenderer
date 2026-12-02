@@ -87,6 +87,54 @@ TEST_CASE(font_atlas_uses_the_matched_face_in_a_collection)
 #endif
 }
 
+TEST_CASE(font_atlas_selects_installed_light_weight)
+{
+    using namespace ayt::font;
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    const auto* light = matchSystemFont(L"Candara", 300, false);
+    const auto* regular = matchSystemFont(L"Candara", 400, false);
+    if (!light || !regular || light->path == regular->path) {
+        SKIP_TEST("Distinct Candara Light and Regular system fonts are unavailable");
+    }
+
+    BGFXAdapter adapter;
+    BGFXInitParams params;
+    params.backend = Backend::Noop;
+    const bool initialized = adapter.initialize(params);
+    CHECK(initialized);
+    if (!initialized) return;
+    {
+        BgfxFontAtlas atlas;
+        CHECK(atlas.initialize(adapter));
+        auto* requestedLight = atlas.acquireFont(L"Candara", 36, 300, false);
+        auto* requestedRegular = atlas.acquireFont(L"Candara", 36, 400, false);
+        CHECK(requestedLight != nullptr);
+        CHECK(requestedRegular != nullptr);
+
+        std::unique_ptr<IFontManager> manager(createFontManager());
+        IFontDesc desc;
+        desc.name = L"ExpectedLight";
+        desc.path = light->path;
+        desc.faceIndex = light->faceIndex;
+        desc.baseSize = 36;
+        auto* expectedLight = manager->getFont(manager->registerFont(desc));
+        CHECK(expectedLight != nullptr);
+        if (requestedLight && requestedRegular && expectedLight) {
+            std::unique_ptr<IAYShaper> reference(createShaper(expectedLight));
+            CHECK(reference != nullptr);
+            if (reference) {
+                const std::wstring text = L"The quick brown fox jumps over the lazy dog.";
+                const float width = atlas.measureShapedWidth(atlas.shapeText(requestedLight, text));
+                const float regularWidth = atlas.measureShapedWidth(atlas.shapeText(requestedRegular, text));
+                CHECK(width == atlas.measureShapedWidth(reference->shape(text.c_str())));
+                CHECK(width != regularWidth);
+            }
+        }
+    }
+    adapter.shutdown();
+}
+
 TEST_CASE(ui_render_backend_draw_text_with_font)
 {
     if (!systemFontAvailable()) {

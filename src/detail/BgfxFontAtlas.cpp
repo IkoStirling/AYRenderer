@@ -302,23 +302,29 @@ ayt::font::IFont* BgfxFontAtlas::acquireFont(const wchar_t* familyName,
         }
     }
 
-    const auto facesIt = _familyFaces.find(normalizedFamily(family));
-    if (facesIt == _familyFaces.end()) return acquireFont(pixelSize);
-    const FamilyFaces& faces = facesIt->second;
-    const FontFace* face = &faces.regular;
-    if (bold && italic && !faces.boldItalic.empty()) face = &faces.boldItalic;
-    else if (bold && !faces.bold.empty()) face = &faces.bold;
-    else if (italic && !faces.italic.empty()) face = &faces.italic;
-    if (face->empty()) return acquireFont(pixelSize);
-
     const int requestedWeight = std::clamp(fontWeight, 100, 900);
-    const std::wstring requestKey = normalizedFamily(family) + L"|" + std::to_wstring(pixelSize)
-        + L"|" + std::to_wstring(requestedWeight)
-        + L"|" + std::to_wstring(italic ? 1 : 0) + L"|" + face->key();
+    const auto familyKey = normalizedFamily(family);
+    const std::wstring requestKey = familyKey + L"|" + std::to_wstring(pixelSize)
+        + L"|" + std::to_wstring(requestedWeight) + L"|" + std::to_wstring(italic ? 1 : 0);
     const auto existing = _fontsByFaceRequest.find(requestKey);
     if (existing != _fontsByFaceRequest.end()) {
         return _fontManager->getFont(existing->second);
     }
+
+    FontFace installedFace;
+    const FontFace* face = &installedFace;
+    if (const auto* installed = ayt::font::matchSystemFont(family, requestedWeight, italic)) {
+        installedFace = {installed->path, installed->faceIndex};
+    } else {
+        const auto facesIt = _familyFaces.find(familyKey);
+        if (facesIt == _familyFaces.end()) return acquireFont(pixelSize);
+        const auto& faces = facesIt->second;
+        face = &faces.regular;
+        if (bold && italic && !faces.boldItalic.empty()) face = &faces.boldItalic;
+        else if (bold && !faces.bold.empty()) face = &faces.bold;
+        else if (italic && !faces.italic.empty()) face = &faces.italic;
+    }
+    if (face->empty()) return acquireFont(pixelSize);
 
     wchar_t name[128] = {};
 #if defined(_WIN32)
@@ -328,7 +334,7 @@ ayt::font::IFont* BgfxFontAtlas::acquireFont(const wchar_t* familyName,
     swprintf(name, sizeof(name) / sizeof(name[0]), L"UI_%ls_%d_%d_%d",
              family.c_str(), pixelSize, requestedWeight, italic ? 1 : 0);
 #endif
-    const ayt::font::FontHandle handle = registerFace(name, *face, pixelSize);
+    const ayt::font::FontHandle handle = registerFace(std::wstring(name) + L"|" + face->key(), *face, pixelSize);
     if (!handle.isValid() || _fontManager->getFont(handle) == nullptr) {
         return acquireFont(pixelSize);
     }
