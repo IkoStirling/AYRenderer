@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 namespace ayt::resource {
+class ITexture;
 struct MeshMorphContract;
 }
 
@@ -136,6 +137,7 @@ public:
                                          bool srgb);
     // Internal validated, owned CPU upload. Cache publication follows a
     // successful GPU creation; hot reload uses an anonymous temporary entry.
+    TextureUploadPlan prepareTextureUploadForDevice(const ayt::resource::ITexture& texture, bool srgb) const;
     TextureHandle createTextureFromPlan(const TextureUploadPlan& plan,
                                          const std::string& cacheKey = "");
     // Mutable RGBA8 texture for per-frame CPU uploads (AYVideo V3).

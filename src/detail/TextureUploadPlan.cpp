@@ -91,6 +91,11 @@ void prepareSampler(const ayt::resource::TextureSampler& sampler, TextureUploadP
 } // namespace
 
 TextureUploadPlan prepareTextureUpload(const ayt::resource::ITexture& texture, bool srgb) {
+    return prepareTextureUpload(texture, srgb, false);
+}
+
+TextureUploadPlan prepareTextureUpload(const ayt::resource::ITexture& texture, bool srgb,
+                                       bool expandLinearRgb) {
     TextureUploadPlan plan;
     const uint32_t width = texture.getWidth(), height = texture.getHeight();
     const uint32_t count = texture.getMipmapCount();
@@ -108,7 +113,7 @@ TextureUploadPlan prepareTextureUpload(const ayt::resource::ITexture& texture, b
     const bool expand = expandChannels || expandColor;
     // RGB8 has no portable sRGB device view. Preserve RGB and supply opaque
     // alpha explicitly, rather than submit unsupported RGB8+sRGB flags.
-    const bool expandRgb = useSrgb && texture.getFormat() == TextureFormat::RGB8;
+    const bool expandRgb = (useSrgb || expandLinearRgb) && texture.getFormat() == TextureFormat::RGB8;
     const uint32_t usedCount = count == fullCount ? count : 1;
     uint64_t total = 0, sourcePayload = 0;
     uint32_t w = width, h = height;

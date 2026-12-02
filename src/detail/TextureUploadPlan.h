@@ -31,5 +31,8 @@ struct TextureUploadPlan {
 // RGB8/BC4/BC5 sRGB views and non-block-aligned compressed images expand to
 // RGBA8. Does not generate missing mip levels.
 TextureUploadPlan prepareTextureUpload(const ayt::resource::ITexture& texture, bool srgb);
+// Some devices require RGBA8 storage even for a linear RGB8 source.
+TextureUploadPlan prepareTextureUpload(const ayt::resource::ITexture& texture, bool srgb,
+                                       bool expandLinearRgb);
 
 } // namespace ayt::render::detail

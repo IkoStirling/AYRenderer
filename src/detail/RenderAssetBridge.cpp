@@ -833,7 +833,7 @@ TextureHandle uploadTextureFromResource(RenderResourceManager& mgr,
                                           const std::string& cacheKey,
                                           bool srgb)
 {
-    const auto plan = prepareTextureUpload(texture, srgb);
+    const auto plan = mgr.prepareTextureUploadForDevice(texture, srgb);
     return mgr.createTextureFromPlan(plan, cacheKey);
 }
 

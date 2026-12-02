@@ -1256,7 +1256,7 @@ bool RenderResourceManager::reloadTextureFromPathImpl(const std::string& path,
         // its previous texture on failure and its public handle on success.
         TextureHandle fresh;
         if (texture) {
-            const auto plan = prepareTextureUpload(*texture, srgb);
+            const auto plan = prepareTextureUploadForDevice(*texture, srgb);
             if (!plan.isValid()) {
                 if (outcome) outcome->diagnostic = "texture preparation rejected: " + plan.diagnostic;
             } else {
@@ -1684,6 +1684,15 @@ bool RenderResourceManager::setMaterialModel(MaterialHandle material,
     }
     it->second.materialModel = model;
     return true;
+}
+
+TextureUploadPlan RenderResourceManager::prepareTextureUploadForDevice(
+    const ayt::resource::ITexture& texture, bool srgb) const
+{
+    // Accepted three-byte Vulkan views can still read corrupt lower mips.
+    // Stage a four-byte layout with opaque alpha on that backend.
+    const bool expandLinearRgb = _adapter.capsRendererType() == bgfx::RendererType::Vulkan;
+    return prepareTextureUpload(texture, srgb, expandLinearRgb);
 }
 
 TextureHandle RenderResourceManager::createTextureFromPlan(const TextureUploadPlan& plan,

@@ -125,6 +125,25 @@ TEST_CASE(non_block_aligned_compressed_chains_expand_without_changing_dimensions
     }
 }
 
+TEST_CASE(device_rgb_expansion_preserves_linear_encoding_and_mip_layout) {
+    const auto source = chain(5, 3, TextureFormat::RGB8, 3);
+    const auto native = prepareTextureUpload(source, false);
+    const auto expanded = prepareTextureUpload(source, false, true);
+    CHECK(native.format == bgfx::TextureFormat::RGB8);
+    CHECK(expanded.format == bgfx::TextureFormat::RGBA8);
+    CHECK(expanded.mipCount == native.mipCount);
+    CHECK(expanded.sourceFormatName == native.sourceFormatName);
+    CHECK(expanded.sourcePayloadBytes == native.bytes.size());
+    CHECK((expanded.flags & BGFX_TEXTURE_SRGB) == 0);
+    CHECK(expanded.bytes.size() == 72);
+    if (expanded.bytes.size() != native.bytes.size() / 3 * 4) return;
+    for (size_t pixel = 0; pixel < native.bytes.size() / 3; ++pixel) {
+        CHECK(std::equal(native.bytes.begin() + pixel * 3, native.bytes.begin() + pixel * 3 + 3,
+                         expanded.bytes.begin() + pixel * 4));
+        CHECK(expanded.bytes[pixel * 4 + 3] == 255);
+    }
+}
+
 TEST_CASE(non_block_aligned_bc_color_decoding_preserves_alpha_and_refuses_bad_lengths) {
     std::array<uint8_t,16> bc1{};
     bc1[1] = 0xf8; // First block is opaque red.
