@@ -64,7 +64,10 @@ bool selectVisiblePoints(std::span<const EmissivePoint> points,const math::Float
     for(std::size_t index=0;index<points.size();++index) {
         const auto& p=points[index];
         const auto clip=vp*math::FVector4(p.position.x,p.position.y,p.position.z,1);
-        if(clip.w<=.00001f||p.intensity==0){++next.culled;continue;}
+        if (clip.w <= .00001f || clip.z < 0.f || clip.z > clip.w || p.intensity == 0) {
+            ++next.culled;
+            continue;
+        }
         const float pixelRadius=p.radius*scale/clip.w;
         const float radius=std::max(p.radius,settings.minimumPixelRadius*clip.w/scale);
         const float marginX=radius*std::abs(projection(0,0)),marginY=radius*std::abs(projection(1,1));

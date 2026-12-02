@@ -246,6 +246,35 @@ TEST_CASE(point_culling_budgets_and_subpixel_coverage_are_explicit) {
     CHECK(buildEmissivePointBatches(points,identity,identity,100,100,{.75f,true,0},batches,stats));CHECK(stats.visible==0);CHECK(stats.budgetSkipped==1);
     points[0].radius=-1;stats.visible=9;CHECK(!buildEmissivePointBatches(points,identity,identity,100,100,{},batches,stats));CHECK(stats.visible==9);
 }
+TEST_CASE(point_depth_clipping_runs_before_stable_budget_selection) {
+    const auto identity = ayt::math::Float4x4::identity();
+    const auto perspective = ayt::math::lh::perspective(1.f, 1.f, 1.f, 10.f);
+    const auto ortho = ayt::math::lh::ortho(-2.f, 2.f, -2.f, 2.f, 1.f, 10.f);
+    std::vector<EmissivePoint> points(3);
+    points[0].id = 0;
+    points[0].position.z = 100.f;
+    points[1].id = 1;
+    points[1].position.z = .75f;
+    points[2].id = 2;
+    points[2].position.z = 3.f;
+    EmissivePointSettings settings;
+    settings.maxPoints = 1;
+
+    for (const auto& projection : {perspective, ortho}) {
+        std::vector<ParticleDrawData> quads, instances;
+        EmissivePointStats quadStats, instanceStats;
+        CHECK(buildEmissivePointBatches(points, identity, projection, 100, 100,
+                                        settings, quads, quadStats));
+        CHECK(buildEmissivePointInstanceBatches(points, identity, projection, 100, 100,
+                                                settings, instances, instanceStats));
+        CHECK(quadStats.visible == 1 && quadStats.culled == 2 && quadStats.budgetSkipped == 0);
+        CHECK(instanceStats.visible == 1 && instanceStats.culled == 2
+              && instanceStats.budgetSkipped == 0);
+        CHECK(!quads.empty() && quads.front().vertices.front().z == 3.f);
+        CHECK(!instances.empty() && instances.front().instanceData[2] == 3.f);
+    }
+}
+
 TEST_CASE(point_instances_preserve_cpu_selection_hdr_and_bounded_batches) {
     std::vector<EmissivePoint> points(20000);
     for(uint32_t i=0;i<points.size();++i){points[i].id=i;points[i].position={0,0,.5f};}

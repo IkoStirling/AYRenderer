@@ -87,6 +87,8 @@ struct EmissivePointStats {
 
 };
 /// CPU quad preparation for deterministic tests and non-instanced backends.
+/// Use the engine camera projection with normalized depth [0,1]. Points
+/// outside the near/far depth range are culled before the visible budget.
 /// No births/lifetimes/RNG and no SceneLights per point. Input must be finite;
 /// failure leaves output intact. Does not promise a particular frame rate.
 bool buildEmissivePointBatches(std::span<const EmissivePoint> points,
@@ -109,6 +111,7 @@ public:
     void releaseResources(Renderer& renderer);
 
     /// Renderer owns cached GPU assets. Prepare/append/render on its owner thread.
+    /// The projection uses the engine camera's normalized depth range [0,1].
     /// Borrowed scene payloads live until this object's next append/destruction;
     /// use an OwnedCpu RenderScene when retaining frames. Renderer must outlive use.
     /// Recreate this object after Renderer shutdown/reinitialize.

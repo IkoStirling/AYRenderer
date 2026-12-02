@@ -15,7 +15,7 @@ void main() {
  vec4 p=sourcePoints[id*2u];vec4 color=sourcePoints[id*2u+1u];
  vec4 clip=mul(u_epViewProjection,vec4(p.xyz,1.0));
  uint visible=0u;
- if(clip.w>0.00001 && color.w>0.0) {
+ if(clip.w>0.00001 && clip.z>=0.0 && clip.z<=clip.w && color.w>0.0) {
   float radius=max(p.w,u_epParams[0].y*clip.w/u_epParams[0].z);
   vec2 margin=radius*u_epParams[1].xy;
   if(clip.x>=-clip.w-margin.x && clip.x<=clip.w+margin.x && clip.y>=-clip.w-margin.y && clip.y<=clip.w+margin.y) visible=1u;
