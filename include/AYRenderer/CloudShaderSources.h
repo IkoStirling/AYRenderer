@@ -1,6 +1,6 @@
 #pragma once
 namespace ayt::render {
-inline constexpr char kCloudCacheKey[]="cloud_hybrid_structure_v6";
+inline constexpr char kCloudCacheKey[]="cloud_hybrid_structure_v7";
 inline constexpr char kCloudPhoskiaSource[]=R"PHOSKIA(
 // Convert periodic 3D coordinates into two atlas slices, with wrapped texel borders.
 fn cloudFraction(v:float):float {return v-floor(v)}
@@ -121,10 +121,12 @@ material Clouds {
       let density=0.0
       if((h>0.0 && h<1.0 || cloudFieldControl.x>0.5 && j==0 && h<=0.0 && p.y>0.0) && (j==0 || medium>0.0001)){
        let seedPhase=vec3(cloudFraction(cloudTint.w*0.1031),cloudFraction(cloudTint.w*0.1733),cloudFraction(cloudTint.w*0.2377))
-       let q=p/cloudShape.x+cloudPhase.xyz+seedPhase
-       if(cloudForm.x>3.5 && cloudForm.x<4.5){q=vec3(q.x*0.32+q.z*0.12,q.y*0.7,q.z*3.5);q.x=q.x+sin(q.z*2.0)*0.045}
-       // Periodic warp: advancing any normalized phase by one remains continuous.
-       q=q+vec3(sin(q.z*6.283185),sin(q.x*6.283185),sin(q.y*6.283185))*(0.035+cloudStructure.x*cloudStructure.w*0.18)
+       let shapePosition=p/cloudShape.x+seedPhase
+       if(cloudForm.x>3.5 && cloudForm.x<4.5){shapePosition=vec3(shapePosition.x*0.32+shapePosition.z*0.12,shapePosition.y*0.7,shapePosition.z*3.5);shapePosition.x=shapePosition.x+sin(shapePosition.z*2.0)*0.045}
+       // The wrapped phase stays in atlas units, independent of the spatial scale.
+       let shifted=shapePosition+cloudPhase.xyz
+       let warp=vec3(sin(shifted.z*6.283185),sin(shifted.x*6.283185),sin(shifted.y*6.283185))*(0.035+cloudStructure.x*cloudStructure.w*0.18)
+       let q=shifted+warp
        let qd=p/cloudShape.y+cloudDetailPhase.xyz
        let z=cloudFraction(q.z)*cloudShapeLayout.x-0.5
        let zd=cloudFraction(qd.z)*cloudDetailLayout.x-0.5
@@ -149,7 +151,7 @@ material Clouds {
        let body=clamp(n.r*0.8+n.g*0.13+n.b*0.07,0.0,1.0)
        let broad=body
        if(cloudForm.x>0.5){
-        let qm=q*2.17+vec3(0.19,0.41,0.07)
+        let qm=(shapePosition+warp)*2.17+cloudPhase.xyz+vec3(0.19,0.41,0.07)
         let zm=cloudFraction(qm.z)*cloudShapeLayout.x-0.5
         let middle=mix(sampleLod(shapeNoise,cloudAtlasUv(qm,floor(zm),cloudShapeLayout),0.0).r,sampleLod(shapeNoise,cloudAtlasUv(qm,floor(zm)+1.0,cloudShapeLayout),0.0).r,cloudFraction(zm))
         body=clamp(body*0.72+middle*0.28,0.0,1.0)
