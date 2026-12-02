@@ -50,6 +50,7 @@ material Tilemap2D {
 /// Optional avatar-layer alpha mask. The mask alpha uses the same UV layout
 /// as the active albedo atlas/variant; the author supplies matching artwork.
 /// This material works with both rigid Sprite quads and BakedAtlas mesh UVs.
+/// BakedAtlas samples both textures directly with the final mesh UVs.
 inline constexpr const char* kPuppetMasked2DPhoskiaSource = R"(
 material PuppetMasked2D {
     texture2d albedoMap
@@ -57,6 +58,7 @@ material PuppetMasked2D {
     property srcRect = vec4(0.0, 0.0, 1.0, 1.0)
     property tint    = vec4(1.0, 1.0, 1.0, 1.0)
     property flip    = vec4(0.0, 0.0, 0.0, 0.0)
+    property uvMapping = vec4(0.0, 0.0, 0.0, 0.0)
     vertex {
         in pos : position
         in uv  : texcoord
@@ -69,8 +71,9 @@ material PuppetMasked2D {
         let u = mix(uvOut.x, 1.0 - uvOut.x, flip.x)
         let vv = mix(v, 1.0 - v, flip.y)
         let uvInRect = vec2(mix(srcRect.x, srcRect.z, u), mix(srcRect.y, srcRect.w, vv))
-        let albedo = sample(albedoMap, uvInRect) * tint
-        let coverage = sample(maskMap, uvInRect).a
+        let atlasUv = mix(uvInRect, uvOut, uvMapping.x)
+        let albedo = sample(albedoMap, atlasUv) * tint
+        let coverage = sample(maskMap, atlasUv).a
         return vec4(albedo.rgb, albedo.a * coverage)
     }
 }
