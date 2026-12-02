@@ -2419,14 +2419,9 @@ void UIRenderBackend::flushBatches()
 
 void UIRenderBackend::syncTextAtlasIfNeeded(ayt::font::IFont* font)
 {
-    if (_fontAtlas == nullptr || !_fontAtlas->isAtlasDirty(font) || _frame == nullptr) {
-        return;
+    if (_fontAtlas != nullptr && _frame != nullptr) {
+        _fontAtlas->syncAtlasToGpu(font);
     }
-    if (font == nullptr) {
-        return;
-    }
-
-    _fontAtlas->syncAtlasToGpu(font);
 }
 
 void UIRenderBackend::drawRect(const ayt::math::FRectangle& bounds, const ayt::math::FVector4& color)
@@ -3904,11 +3899,14 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
                 for (const auto& fontRun : shapedFontRuns) {
                     _fontAtlas->prepareShapedGlyphs(fontRun.font, rasterSize, fontRun.glyphs);
                     syncTextAtlasIfNeeded(fontRun.font);
-                    const uint16_t runAtlas = _fontAtlas->atlasTextureIdx(fontRun.font);
                     for (size_t index = 0; index < fontRun.glyphs.size(); ++index) {
                         const auto& sg = fontRun.glyphs[index];
                         const size_t ci = std::min<size_t>(sg.charIndex, paragraph.size() - 1);
-                        runs.push_back({fontRun.font->getGlyphByIndex(sg.glyphIndex), runAtlas,
+                        auto* glyph = fontRun.font->getGlyphByIndex(sg.glyphIndex);
+                        const uint16_t texture = glyph
+                            ? _fontAtlas->atlasTextureIdx(fontRun.font, glyph->atlasPage)
+                            : detail::UiGpuContext::kInvalidIdx;
+                        runs.push_back({glyph, texture,
                             float(sg.xOffset) / (64.f * scale), float(sg.yOffset) / (64.f * scale),
                             float(sg.xAdvance) / (64.f * scale), paragraph[ci] == L' ' || paragraph[ci] == L'\t',
                             index + 1 == fontRun.glyphs.size()
@@ -3924,7 +3922,10 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
                     const size_t end = cluster.textStart + cluster.textLength;
                     while (index < end) {
                         auto* glyph = font->getGlyph(nextTextCodePoint(paragraph, index));
-                        runs.push_back({glyph, _fontAtlas->atlasTextureIdx(font), 0, 0,
+                        const uint16_t texture = glyph
+                            ? _fontAtlas->atlasTextureIdx(font, glyph->atlasPage)
+                            : detail::UiGpuContext::kInvalidIdx;
+                        runs.push_back({glyph, texture, 0, 0,
                             glyph ? float(glyph->metrics.advance) / scale : (metrics.lineHeight / scale) * .25f,
                             cluster.whitespace, index == end});
                     }
@@ -4028,7 +4029,7 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
     const float atlasH = static_cast<float>(detail::BgfxFontAtlas::kAtlasHeight);
 
     auto emitGlyph = [&](const GlyphRun& g, float penX, float penY, uint32_t colorAbgr) {
-        if (g.glyph == nullptr) {
+        if (g.glyph == nullptr || g.atlasIdx == detail::UiGpuContext::kInvalidIdx) {
             return;
         }
 
@@ -4076,8 +4077,7 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
             tv1 = v0 + (v1 - v0) * ((glyphBounds.maxY - y0) / gh);
         }
 
-        // P0 unified batch: one UiItem per glyph quad; all glyphs of a
-        // drawText call share (atlas, state) so they form one flush run.
+        // The unified batch groups consecutive glyphs that share an atlas page.
         UiItem item;
         item.textureIdx = g.atlasIdx;
         item.state = blendStateBits(frame.currentBlend);  // P1

@@ -178,7 +178,9 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
         }
     }
 
-    if (ensureGpuAtlas(acquireFont(14)) == kInvalidIdx) {
+    const auto* defaultFont = acquireFont(14);
+    if (defaultFont == nullptr
+        || !ensureGpuAtlas(_gpuAtlases[defaultFont->getHandle().id].pages.emplace_back())) {
         std::fprintf(stderr, "[BgfxFontAtlas] atlas texture creation failed\n");
         return false;
     }
@@ -187,13 +189,17 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
 
 void BgfxFontAtlas::shutdown(BGFXAdapter& adapter)
 {
-    for (auto& entry : _gpuAtlases) {
-        if (entry.second.textureIdx != kInvalidIdx && adapter.isInitialized()) {
-            adapter.destroy(bgfx::TextureHandle{entry.second.textureIdx});
+    if (adapter.isInitialized()) {
+        for (const auto& [id, atlas] : _gpuAtlases) {
+            for (const auto& page : atlas.pages) {
+                if (page.textureIdx != kInvalidIdx) {
+                    adapter.destroy(bgfx::TextureHandle{page.textureIdx});
+                }
+            }
         }
-        entry.second.textureIdx = kInvalidIdx;
     }
     _gpuAtlases.clear();
+    _bgraScratch.clear();
 
     _shapersByFontId.clear();
 
@@ -550,17 +556,24 @@ void BgfxFontAtlas::prepareShapedGlyphs(ayt::font::IFont* font, int pixelSize,
         return;
     }
     for (const ayt::font::ShapedGlyph& sg : shaped) {
-        font->getGlyphByIndex(sg.glyphIndex);
-        FontGpuAtlas& atlas = _gpuAtlases[font->getHandle().id];
-        if (atlas.knownGlyphs.insert(sg.glyphIndex).second) {
-            markAtlasDirty(font);
-        }
+        constexpr uint64_t byGlyphIndex = uint64_t{1} << 32u;
+        trackLegacyGlyph(*font, font->getGlyphByIndex(sg.glyphIndex),
+                         byGlyphIndex | sg.glyphIndex);
     }
 }
 
-void BgfxFontAtlas::markAtlasDirty(ayt::font::IFont* font)
+void BgfxFontAtlas::trackLegacyGlyph(ayt::font::IFont& font,
+                                    const ayt::font::GlyphInfo* glyph, uint64_t key)
 {
-    if (font != nullptr) _gpuAtlases[font->getHandle().id].dirty = true;
+    if (glyph == nullptr || glyph->metrics.width <= 0 || glyph->metrics.height <= 0
+        || glyph->atlasPage >= font.getAtlasPageCount()
+        || font.getAtlasPageRevision(glyph->atlasPage) != 0) return;
+
+    FontGpuAtlas& atlas = _gpuAtlases[font.getHandle().id];
+    if (atlas.knownLegacyGlyphs.insert(key).second) {
+        if (glyph->atlasPage >= atlas.pages.size()) atlas.pages.resize(glyph->atlasPage + 1u);
+        atlas.pages[glyph->atlasPage].dirty = true;
+    }
 }
 
 void BgfxFontAtlas::prepareGlyphs(ayt::font::IFont* font, int pixelSize, const std::wstring& text)
@@ -571,11 +584,7 @@ void BgfxFontAtlas::prepareGlyphs(ayt::font::IFont* font, int pixelSize, const s
 
     for (size_t index = 0; index < text.size();) {
         const uint32_t codepoint = nextTextCodePoint(text, index);
-        font->getGlyph(codepoint);
-        FontGpuAtlas& atlas = _gpuAtlases[font->getHandle().id];
-        if (atlas.knownGlyphs.insert(codepoint).second) {
-            markAtlasDirty(font);
-        }
+        trackLegacyGlyph(*font, font->getGlyph(codepoint), codepoint);
     }
 }
 
@@ -588,73 +597,64 @@ float BgfxFontAtlas::measureShapedWidth(const std::vector<ayt::font::ShapedGlyph
     return width;
 }
 
-uint16_t BgfxFontAtlas::ensureGpuAtlas(ayt::font::IFont* font)
+bool BgfxFontAtlas::ensureGpuAtlas(FontGpuPage& page)
 {
-    if (font == nullptr) return kInvalidIdx;
-    FontGpuAtlas& atlas = _gpuAtlases[font->getHandle().id];
-    if (atlas.textureIdx != kInvalidIdx) return atlas.textureIdx;
+    if (page.textureIdx != kInvalidIdx) return true;
     const bgfx::TextureHandle handle = bgfx::createTexture2D(
         static_cast<uint16_t>(kAtlasWidth), static_cast<uint16_t>(kAtlasHeight), false, 1,
         bgfx::TextureFormat::BGRA8,
         BGFX_TEXTURE_NONE | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT,
         nullptr);
-    if (!bgfx::isValid(handle)) return kInvalidIdx;
-    atlas.textureIdx = handle.idx;
-    atlas.dirty = true;
-    atlas.bgraScratch.resize(
-        static_cast<size_t>(kAtlasWidth) * static_cast<size_t>(kAtlasHeight) * 4u);
-    return atlas.textureIdx;
+    if (!bgfx::isValid(handle)) return false;
+    page.textureIdx = handle.idx;
+    return true;
 }
 
-uint16_t BgfxFontAtlas::atlasTextureIdx(ayt::font::IFont* font) const
+uint16_t BgfxFontAtlas::atlasTextureIdx(ayt::font::IFont* font, size_t page) const
 {
-    if (font == nullptr) return kInvalidIdx;
+    if (font == nullptr || page >= font->getAtlasPageCount()) return kInvalidIdx;
     const auto it = _gpuAtlases.find(font->getHandle().id);
-    return it == _gpuAtlases.end() ? kInvalidIdx : it->second.textureIdx;
-}
-
-bool BgfxFontAtlas::isAtlasDirty(ayt::font::IFont* font) const
-{
-    if (font == nullptr) return false;
-    const auto it = _gpuAtlases.find(font->getHandle().id);
-    return it == _gpuAtlases.end() || it->second.dirty;
+    if (it == _gpuAtlases.end() || page >= it->second.pages.size()) return kInvalidIdx;
+    const auto& gpuPage = it->second.pages[page];
+    return gpuPage.dirty ? kInvalidIdx : gpuPage.textureIdx;
 }
 
 void BgfxFontAtlas::syncAtlasToGpu(ayt::font::IFont* font)
 {
-    if (font == nullptr || ensureGpuAtlas(font) == kInvalidIdx) return;
+    if (font == nullptr) return;
+    const auto pageCount = font->getAtlasPageCount();
     FontGpuAtlas& atlas = _gpuAtlases[font->getHandle().id];
-    if (!atlas.dirty) return;
+    if (atlas.pages.size() < pageCount) atlas.pages.resize(pageCount);
 
-    const uint8_t* pixels = static_cast<const uint8_t*>(font->getAtlasTexture());
-    if (pixels == nullptr) {
-        return;
-    }
+    constexpr size_t pixelCount = static_cast<size_t>(kAtlasWidth) * kAtlasHeight;
+    constexpr uint32_t uploadBytes = static_cast<uint32_t>(pixelCount * 4u);
+    const bool bgra = font->getAtlasBytesPerPixel() == 4;
+    for (size_t index = 0; index < pageCount; ++index) {
+        auto& page = atlas.pages[index];
+        const auto revision = font->getAtlasPageRevision(index);
+        if (!page.dirty && page.revision == revision) continue;
+        const auto* pixels = static_cast<const uint8_t*>(font->getAtlasPagePixels(index));
+        if (pixels == nullptr || !ensureGpuAtlas(page)) continue;
 
-    const size_t pixelCount = static_cast<size_t>(kAtlasWidth) * static_cast<size_t>(kAtlasHeight);
-    if (atlas.bgraScratch.size() < pixelCount * 4u) {
-        atlas.bgraScratch.resize(pixelCount * 4u);
-    }
-
-    if (font->getAtlasBytesPerPixel() == 4) {
-        std::copy(pixels, pixels + pixelCount * 4u, atlas.bgraScratch.begin());
-    } else {
-        for (size_t i = 0; i < pixelCount; ++i) {
-            const uint8_t alpha = pixels[i];
-            const size_t dst = i * 4u;
-            atlas.bgraScratch[dst + 0] = 255;
-            atlas.bgraScratch[dst + 1] = 255;
-            atlas.bgraScratch[dst + 2] = 255;
-            atlas.bgraScratch[dst + 3] = alpha;
+        if (!bgra) {
+            _bgraScratch.resize(uploadBytes);
+            for (size_t i = 0; i < pixelCount; ++i) {
+                const size_t dst = i * 4u;
+                _bgraScratch[dst + 0] = 255;
+                _bgraScratch[dst + 1] = 255;
+                _bgraScratch[dst + 2] = 255;
+                _bgraScratch[dst + 3] = pixels[i];
+            }
+            pixels = _bgraScratch.data();
         }
-    }
 
-    const bgfx::Memory* mem =
-        bgfx::copy(atlas.bgraScratch.data(), static_cast<uint32_t>(atlas.bgraScratch.size()));
-    bgfx::updateTexture2D(bgfx::TextureHandle{atlas.textureIdx}, 0, 0, 0, 0,
-                          static_cast<uint16_t>(kAtlasWidth), static_cast<uint16_t>(kAtlasHeight),
-                          mem);
-    atlas.dirty = false;
+        const bgfx::Memory* mem = bgfx::copy(pixels, uploadBytes);
+        bgfx::updateTexture2D(bgfx::TextureHandle{page.textureIdx}, 0, 0, 0, 0,
+                              static_cast<uint16_t>(kAtlasWidth), static_cast<uint16_t>(kAtlasHeight),
+                              mem);
+        page.revision = revision;
+        page.dirty = false;
+    }
 }
 
 } // namespace ayt::render::detail

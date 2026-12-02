@@ -135,6 +135,78 @@ TEST_CASE(font_atlas_selects_installed_light_weight)
     adapter.shutdown();
 }
 
+TEST_CASE(font_atlas_text_keeps_drawing_when_a_face_needs_more_pages)
+{
+#if defined(_WIN32)
+    using namespace ayt::font;
+    using namespace ayt::render;
+    using namespace ayt::ui;
+    const auto* match = matchSystemFont(L"Microsoft YaHei", 400, false);
+    if (match == nullptr || match->path.find(L"msyh.ttc") == std::wstring::npos) {
+        SKIP_TEST("Microsoft YaHei collection is unavailable");
+    }
+
+    constexpr int size = 48;
+    std::unique_ptr<IFontManager> fonts(createFontManager());
+    IFontDesc source;
+    source.name = L"AtlasPageCoverage";
+    source.path = match->path;
+    source.baseSize = size;
+    source.faceIndex = match->faceIndex;
+    auto* face = fonts->getFont(fonts->registerFont(source));
+    CHECK(face != nullptr);
+    if (face == nullptr) return;
+
+    const std::wstring label = L"\u5f15\u64ce";
+    std::wstring glyphs;
+    for (wchar_t ch = 0x4e00; ch <= 0x4f7f; ++ch) {
+        if (face->hasGlyph(ch) && label.find(ch) == std::wstring::npos) glyphs.push_back(ch);
+    }
+    CHECK(glyphs.size() >= 300u);
+    if (glyphs.empty()) return;
+
+    Renderer renderer;
+    InitDesc desc;
+    desc.backend = Backend::Noop;
+    desc.width = 900;
+    desc.height = 750;
+    const bool ready = renderer.initialize(desc);
+    CHECK(ready);
+    if (!ready) return;
+    UIRenderBackend backend;
+    const bool uiReady = backend.initialize(renderer);
+    CHECK(uiReady);
+    if (uiReady) {
+        backend.setFramebufferSize(900, 750);
+        IRenderBackend::TextStyle style;
+        style.fontFamily = L"Microsoft YaHei";
+        style.color = {1.f, 1.f, 1.f, 1.f};
+        const ayt::math::FRectangle bounds(0, 0, 880, 740);
+        const auto draw = [&](const std::wstring& text) {
+            backend.beginFrame();
+            backend.drawText(bounds, text, size, style);
+            const auto submitted = backend.getPendingUiItemCountForDebug();
+            backend.endFrame();
+            return submitted;
+        };
+        const auto initialWidth = backend.measureText(label, size, style).width;
+        size_t submitted = 0;
+        for (size_t i = 0; i < glyphs.size(); i += 12u) submitted += draw(glyphs.substr(i, 12u));
+        CHECK(submitted == glyphs.size());
+        CHECK(backend.measureText(label, size, style).width == initialWidth);
+        CHECK(draw(label) == label.size());
+        backend.setBatchMode(UIRenderBackend::BatchMode::OrderedRuns);
+        const std::wstring mixed = glyphs.substr(0, 1) + label + glyphs.substr(0, 1);
+        CHECK(draw(mixed) == mixed.size());
+        CHECK(backend.getDrawCallCount() >= 3);
+        backend.shutdown();
+    }
+    renderer.shutdown();
+#else
+    SKIP_TEST("Microsoft YaHei collection fixture is Windows-specific");
+#endif
+}
+
 TEST_CASE(ui_render_backend_draw_text_with_font)
 {
     if (!systemFontAvailable()) {

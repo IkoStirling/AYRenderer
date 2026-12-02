@@ -14,7 +14,7 @@ namespace ayt::render::detail {
 
 class BGFXAdapter;
 
-// Uploads FreeType grayscale glyph atlas (512x512) to a persistent bgfx texture.
+// Uploads glyph atlas pages (512x512) to persistent bgfx textures.
 class BgfxFontAtlas {
 public:
     static constexpr int kAtlasWidth  = 512;
@@ -39,7 +39,7 @@ public:
                                   int fontWeight, bool italic);
     ayt::font::IFont* fontForHandle(ayt::font::FontHandle handle) const;
     ayt::font::FontHandle handleForSize(int pixelSize) const;
-    uint16_t              atlasTextureIdx(ayt::font::IFont* font) const;
+    uint16_t atlasTextureIdx(ayt::font::IFont* font, size_t page) const;
 
     // Shape UTF-16 text with HarfBuzz (falls back to empty on failure).
     std::vector<ayt::font::ShapedGlyph> shapeText(ayt::font::IFont* font,
@@ -71,8 +71,6 @@ public:
 
     float measureShapedWidth(const std::vector<ayt::font::ShapedGlyph>& shaped) const;
 
-    void markAtlasDirty(ayt::font::IFont* font);
-    bool isAtlasDirty(ayt::font::IFont* font) const;
     void syncAtlasToGpu(ayt::font::IFont* font);
 
 private:
@@ -88,7 +86,8 @@ private:
     bool tryRegisterFont(int pixelSize, const FontFace& face);
     ayt::font::FontHandle registerFace(const std::wstring& name, const FontFace& face, int pixelSize);
     ayt::font::IAYShaper* acquireShaper(ayt::font::IFont* font);
-    uint16_t ensureGpuAtlas(ayt::font::IFont* font);
+    void trackLegacyGlyph(ayt::font::IFont& font, const ayt::font::GlyphInfo* glyph,
+                          uint64_t key);
     void ensureFallbackFonts(int pixelSize, ayt::font::IFont* primary);
 
     struct FamilyFaces {
@@ -98,11 +97,16 @@ private:
         FontFace boldItalic;
     };
 
-    struct FontGpuAtlas {
+    struct FontGpuPage {
         uint16_t textureIdx = UINT16_MAX;
         bool dirty = true;
-        std::vector<uint8_t> bgraScratch;
-        std::unordered_set<uint32_t> knownGlyphs;
+        uint64_t revision = 0;
+    };
+    static bool ensureGpuAtlas(FontGpuPage& page);
+
+    struct FontGpuAtlas {
+        std::vector<FontGpuPage> pages;
+        std::unordered_set<uint64_t> knownLegacyGlyphs;
     };
 
     std::unique_ptr<ayt::font::IFontManager> _fontManager;
@@ -113,6 +117,7 @@ private:
     std::unordered_map<std::wstring, ayt::font::FontHandle> _fontsByFaceRequest;
     std::unordered_map<int, std::unique_ptr<ayt::font::IAYShaper>> _shapersByFontId;
     std::unordered_map<int, FontGpuAtlas> _gpuAtlases;
+    std::vector<uint8_t> _bgraScratch;
     std::unordered_map<int, std::vector<ayt::font::FontHandle>> _fallbackFontsBySize;
     BGFXAdapter*         _adapter         = nullptr;
 };
