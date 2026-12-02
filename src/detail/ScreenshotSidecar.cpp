@@ -9,6 +9,12 @@
 #include <filesystem>
 #include <fstream>
 
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
+#endif
+
 namespace ayt::render::detail
 {
 
@@ -31,6 +37,39 @@ std::filesystem::path nativePathFromUtf8(const std::string& path)
     } catch (const std::filesystem::filesystem_error&) {
         return {};
     }
+}
+
+std::string callbackCaptureBase(const std::string& outputBase, const std::string& suffix)
+{
+#if defined(_WIN32)
+    const auto isAscii = [](const auto& value) {
+        for (const auto codeUnit : value) {
+            if (static_cast<unsigned int>(codeUnit) > 0x7Fu) return false;
+        }
+        return true;
+    };
+    if (!isAscii(outputBase)) {
+        const auto asciiNativeDirectory = [&](const std::filesystem::path& path) {
+            if (path.empty() || isAscii(path.native())) return path;
+            const DWORD size = GetShortPathNameW(path.c_str(), nullptr, 0);
+            if (size == 0) return std::filesystem::path{};
+            std::wstring shortPath(size, L'\0');
+            const DWORD written = GetShortPathNameW(path.c_str(), shortPath.data(), size);
+            if (written == 0 || written >= size) return std::filesystem::path{};
+            shortPath.resize(written);
+            return isAscii(shortPath) ? std::filesystem::path(shortPath) : std::filesystem::path{};
+        };
+        std::error_code error;
+        auto directory = asciiNativeDirectory(std::filesystem::temp_directory_path(error));
+        if (directory.empty()) directory = asciiNativeDirectory(std::filesystem::current_path(error));
+        if (!directory.empty()) {
+            // The bgfx default callback opens a narrow file name. The queue
+            // publishes the result to the original UTF-8 path after completion.
+            return (directory / ("aliyat-screenshot" + suffix)).string();
+        }
+    }
+#endif
+    return outputBase + suffix;
 }
 
 } // namespace
@@ -93,7 +132,8 @@ bool finalizeScreenshotSidecar(const std::string& captureBase,const std::string&
 std::string ScreenshotCaptureQueue::enqueue(const std::string& outputBase) {
     if(full() || outputBase.empty())return {};
     static std::atomic<uint64_t> serial{uint64_t(std::chrono::steady_clock::now().time_since_epoch().count())};
-    auto capture=outputBase+".aycapture-"+std::to_string(serial.fetch_add(1,std::memory_order_relaxed));
+    const auto suffix = ".aycapture-" + std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+    auto capture = callbackCaptureBase(outputBase, suffix);
     _pending.push_back({capture,outputBase,_frame});return capture;
 }
 void ScreenshotCaptureQueue::advance(bool finalAttempt) {

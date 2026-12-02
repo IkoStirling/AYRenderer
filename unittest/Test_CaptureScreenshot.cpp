@@ -19,6 +19,7 @@
 #include <fstream>
 #include <chrono>
 #include <array>
+#include <algorithm>
 
 #ifndef AY_SHADER_SHADERC_HINT
 #  define AY_SHADER_SHADERC_HINT ""
@@ -113,10 +114,16 @@ TEST_CASE(sidecar_keeps_capture_when_png_cannot_be_published)
     namespace fs = std::filesystem;
     using namespace ayt::render::detail;
     ayt::test::ScratchDirectory scratch("screenshot-output-failure");
-    const auto utf8 = (scratch.path() / fs::u8path("截图")).u8string();
+    const auto directory = scratch.path() / fs::u8path("中文目录");
+    CHECK(fs::create_directory(directory));
+    const auto utf8 = (directory / fs::u8path("截图")).u8string();
     const std::string base(utf8.begin(), utf8.end());
     ScreenshotCaptureQueue queue;
     const auto capture = queue.enqueue(base);
+    CHECK(!capture.empty());
+#if defined(_WIN32)
+    CHECK(std::all_of(capture.begin(), capture.end(), [](unsigned char c) { return c <= 0x7f; }));
+#endif
     const auto tga = screenshotTgaPath(capture);
     const auto png = screenshotPngPath(base);
     const uint8_t pixel[22] = {0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,40,10,20,30,255};
