@@ -13,6 +13,44 @@ using ayt::math::Float4x4;
 
 TEST_SUITE(RendererSceneOwnershipTests)
 
+TEST_CASE(SharedSkinPoseSurvivesBorrowedSceneAndIsReusedAcrossSections)
+{
+    using namespace ayt::render;
+    using ayt::math::Float4x4;
+    for (const auto ownership : {RenderScene::DrawDataOwnership::Borrowed,
+                                RenderScene::DrawDataOwnership::OwnedCpu}) {
+        RenderScene scene(ownership);
+        DrawItem item;
+        item.skeletonJointCount = 2u;
+        item.jointCount = 1u;
+        const uint32_t first = 0u;
+        const uint32_t second = 1u;
+        std::weak_ptr<const std::vector<Float4x4>> lifetime;
+        {
+            auto poses = std::make_shared<std::vector<Float4x4>>();
+            lifetime = poses;
+            poses->push_back(Float4x4::translation({1.0f, 0.0f, 0.0f}));
+            poses->push_back(Float4x4::translation({2.0f, 0.0f, 0.0f}));
+            item.boneMatrices = poses->data();
+            item.boneRemap = &first;
+            scene.add(item, poses);
+            item.boneRemap = &second;
+            scene.add(item, poses);
+        }
+        const auto viewCopy = scene;
+        scene.clear();
+        CHECK(viewCopy.items().size() == 2u);
+        CHECK(!lifetime.expired());
+        if (viewCopy.items().size() != 2u || lifetime.expired()) continue;
+        const auto& a = viewCopy.items()[0];
+        const auto& b = viewCopy.items()[1];
+        CHECK(a.boneMatrices == b.boneMatrices);
+        CHECK(a.boneMatrices[0].row[0].w == 1.0f);
+        CHECK(b.boneMatrices[1].row[0].w == 2.0f);
+        CHECK(a.boneRemap[0] == 0u);
+        CHECK(b.boneRemap[0] == 1u);
+    }
+}
 TEST_CASE(owned_data_is_captured_before_producer_scope_ends)
 {
     RenderScene scene(RenderScene::DrawDataOwnership::OwnedCpu);

@@ -2,6 +2,7 @@
 
 #include <AYMath/MathTypes.h>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ struct MeshSubmissionInfo {
     uint32_t indexCount = 0;
     std::vector<MeshSubmissionSection> sections;
     std::vector<std::string> materialSlots;
+    std::optional<ayt::math::Float4x4> meshToSkeletonBind;
 };
 
 } // namespace ayt::render

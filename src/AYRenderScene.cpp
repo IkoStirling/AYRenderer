@@ -6,6 +6,7 @@ namespace ayt::render {
 
 struct RenderScene::OwnedDrawData {
     std::vector<ayt::math::Float4x4> bones;
+    std::shared_ptr<const std::vector<ayt::math::Float4x4>> skinOwner;
     std::vector<uint32_t> remap;
     std::optional<DrawPayload2D> payload;
     std::optional<ParticleDrawData> particles;
@@ -34,7 +35,18 @@ void RenderScene::clearSceneLights() noexcept
 
 void RenderScene::add(const DrawItem& source)
 {
-    if (_ownership == DrawDataOwnership::Borrowed
+    add(source, {});
+}
+
+void RenderScene::add(
+    const DrawItem& source,
+    const std::shared_ptr<const std::vector<ayt::math::Float4x4>>& skinOwner)
+{
+    const uint32_t boneCount = source.skeletonJointCount != 0u
+        ? source.skeletonJointCount : source.jointCount;
+    const bool shareBones = skinOwner && boneCount != 0u
+        && boneCount <= skinOwner->size() && source.boneMatrices == skinOwner->data();
+    if ((!shareBones && _ownership == DrawDataOwnership::Borrowed)
         || (source.boneMatrices == nullptr && source.boneRemap == nullptr
             && source.payload == nullptr && source.particleBatch == nullptr)) {
         _items.push_back(source);
@@ -44,9 +56,9 @@ void RenderScene::add(const DrawItem& source)
     auto data = std::make_shared<OwnedDrawData>();
     DrawItem item = source;
     // Motion history consumes the full skeleton, not just the draw palette.
-    const uint32_t boneCount = source.skeletonJointCount != 0u
-        ? source.skeletonJointCount : source.jointCount;
-    if (source.boneMatrices != nullptr && boneCount != 0u) {
+    if (shareBones) {
+        data->skinOwner = skinOwner;
+    } else if (source.boneMatrices != nullptr && boneCount != 0u) {
         data->bones.assign(source.boneMatrices, source.boneMatrices + boneCount);
         item.boneMatrices = data->bones.data();
     } else {

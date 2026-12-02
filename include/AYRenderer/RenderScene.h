@@ -166,6 +166,10 @@ public:
     }
 
     void add(const DrawItem& item);
+    // Shares a precomputed full skeleton across sections, including in a
+    // borrowed scene. The owner must back item.boneMatrices.
+    void add(const DrawItem& item,
+             const std::shared_ptr<const std::vector<ayt::math::Float4x4>>& skinOwner);
     /// Copy a bounded, immutable lighting snapshot into this scene packet.
     /// A present empty snapshot explicitly disables direct lights; no snapshot
     /// preserves the renderer Host's existing light/fallback policy. Copies of

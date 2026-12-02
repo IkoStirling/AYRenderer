@@ -1,4 +1,5 @@
 #include "MeshSubmissionInfoBuilder.h"
+#include <AYResource/assetsDefs/MeshSkinBinding.h>
 
 #include <cmath>
 #include <cstring>
@@ -79,6 +80,7 @@ bool buildMeshSubmissionInfo(const ayt::resource::IMesh& mesh,
             return fail(error,"mesh submission position is nonfinite");
     }
     MeshSubmissionInfo prepared;
+    prepared.meshToSkeletonBind = ayt::resource::meshSkinBinding(mesh);
     prepared.vertexCount=vertexCount;prepared.indexCount=indexCount;
     prepared.materialSlots.reserve(slotCount);
     for(uint32_t i=0;i<slotCount;++i) {
