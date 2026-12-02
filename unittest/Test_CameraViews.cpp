@@ -255,5 +255,32 @@ TEST_CASE(transparent_frame_writes_png_without_overwriting_existing_output) {
     std::filesystem::remove(path,error);
     CHECK(!error);
 }
+
+TEST_CASE(transparent_frame_keeps_existing_temporary_names_intact) {
+    namespace fs = std::filesystem;
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto folder = fs::temp_directory_path() / ("aliyat-alpha-publish-" + std::to_string(unique));
+    fs::create_directories(folder);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code error; fs::remove_all(path, error); }
+    } cleanup{folder};
+
+    const auto output = folder / "frame.png";
+    for (int i = 1; i <= 32; ++i) {
+        const auto occupied = output.string() + ".aytmp-" + std::to_string(i);
+        std::ofstream(occupied, std::ios::binary) << "keep";
+    }
+    const TransparentVideoFrame frame{1, 1, 100, {255, 0, 0, 255}};
+    CHECK(writeTransparentVideoFramePng(frame, output.string()));
+    CHECK(detail::decodeImageFile(output.string()).rgba8 == frame.pixels);
+    for (int i = 1; i <= 32; ++i) {
+        const auto occupied = output.string() + ".aytmp-" + std::to_string(i);
+        std::ifstream file(occupied, std::ios::binary);
+        std::string contents;
+        file >> contents;
+        CHECK(contents == "keep");
+    }
+}
 TEST_SUITE_END
 }

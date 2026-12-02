@@ -23,7 +23,7 @@ bool convertTransparentCameraFrame(const CameraReadbackFrame& readback,
                                    std::uint64_t presentationTimeNs,
                                    TransparentVideoFrame& out);
 
-/// Save one normalized frame as RGBA PNG. Caller supplies a distinct path for
+/// Save one normalized frame as RGBA PNG. Caller supplies a distinct UTF-8 path for
 /// each frame and handles timing/encoding or live compositor transport. Writes
 /// through a same-directory temporary file; failure leaves the target intact.
 bool writeTransparentVideoFramePng(const TransparentVideoFrame& frame,

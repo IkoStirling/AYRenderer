@@ -1,11 +1,8 @@
 #include <AYRenderer/TransparentFrameExport.h>
 
-#include <bimg/bimg.h>
-#include <bx/file.h>
+#include "detail/RgbaPngFile.h"
 
-#include <atomic>
 #include <algorithm>
-#include <filesystem>
 #include <new>
 #include <utility>
 
@@ -53,33 +50,8 @@ bool writeTransparentVideoFramePng(const TransparentVideoFrame& frame,
         frame.height > 2048 || path.empty() ||
         frame.pixels.size() != std::size_t(frame.width) * frame.height * 4u)
         return false;
-    try {
-        const std::filesystem::path target(path);
-        if (std::filesystem::exists(target)) return false;
-        static std::atomic<std::uint64_t> serial{1};
-        const auto temporary = std::filesystem::path(path + ".aytmp-" +
-            std::to_string(serial.fetch_add(1, std::memory_order_relaxed)));
-        bx::FileWriter writer;
-        bx::Error error;
-        if (!bx::open(&writer, temporary.string().c_str(), false, &error))
-            return false;
-        const auto written = bimg::imageWritePng(&writer, frame.width,
-            frame.height, std::uint32_t(frame.width) * 4u,
-            frame.pixels.data(), bimg::TextureFormat::RGBA8, false, &error);
-        bx::close(&writer);
-        std::error_code fsError;
-        if (written <= 0 || error.isOk() == false) {
-            std::filesystem::remove(temporary, fsError);
-            return false;
-        }
-        std::filesystem::rename(temporary, target, fsError);
-        if (fsError) {
-            std::filesystem::remove(temporary, fsError);
-            return false;
-        }
-        return true;
-    } catch (const std::filesystem::filesystem_error&) { return false; }
-      catch (const std::bad_alloc&) { return false; }
+    return detail::publishRgba8Png(path, frame.width, frame.height,
+                                  frame.pixels.data(), false);
 }
 
 } // namespace ayt::render

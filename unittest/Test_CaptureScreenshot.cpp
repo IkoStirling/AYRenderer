@@ -108,6 +108,31 @@ TEST_CASE(asynchronous_sidecar_waits_for_callback_file_then_publishes_png)
     if(image.rgba8.size()==4){CHECK(image.rgba8[0]==30);CHECK(image.rgba8[1]==20);CHECK(image.rgba8[2]==10);}
 }
 
+TEST_CASE(sidecar_keeps_capture_when_png_cannot_be_published)
+{
+    namespace fs = std::filesystem;
+    using namespace ayt::render::detail;
+    ayt::test::ScratchDirectory scratch("screenshot-output-failure");
+    const auto utf8 = (scratch.path() / fs::u8path("截图")).u8string();
+    const std::string base(utf8.begin(), utf8.end());
+    ScreenshotCaptureQueue queue;
+    const auto capture = queue.enqueue(base);
+    const auto tga = screenshotTgaPath(capture);
+    const auto png = screenshotPngPath(base);
+    const uint8_t pixel[22] = {0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,40,10,20,30,255};
+    CHECK(ayt::io::File::atomicWriteUtf8(tga, pixel, sizeof(pixel)));
+    CHECK(fs::create_directory(fs::u8path(png)));
+    queue.advance();
+    CHECK(queue.size() == 1);
+    CHECK(fs::exists(fs::u8path(tga)));
+
+    CHECK(fs::remove(fs::u8path(png)));
+    queue.advance();
+    CHECK(queue.size() == 0);
+    CHECK(decodeImageFile(png).rgba8 == (std::vector<uint8_t>{30, 20, 10, 255}));
+    CHECK(!fs::exists(fs::u8path(tga)));
+}
+
 TEST_CASE(capture_screenshot_rejects_invalid_requests)
 {
     ayt::render::Renderer renderer;

@@ -1,9 +1,7 @@
 #include "detail/ScreenshotSidecar.h"
 
+#include "detail/RgbaPngFile.h"
 #include "detail/TextureImageLoader.h"
-
-#include <bimg/bimg.h>
-#include <bx/file.h>
 
 #include <cstdio>
 #include <atomic>
@@ -26,23 +24,13 @@ std::string stripExtensionCopy(const std::string& filePath)
     return filePath;
 }
 
-bool writePngFromRgba8(const std::string& pngPath, uint32_t width, uint32_t height,
-                         const uint8_t* rgba8)
+std::filesystem::path nativePathFromUtf8(const std::string& path)
 {
-    if (rgba8 == nullptr || width == 0 || height == 0) {
-        return false;
+    try {
+        return std::filesystem::u8path(path);
+    } catch (const std::filesystem::filesystem_error&) {
+        return {};
     }
-
-    bx::FileWriter writer;
-    bx::Error       err;
-    if (!bx::open(&writer, pngPath.c_str(), false, &err)) {
-        return false;
-    }
-
-    const int32_t written = bimg::imageWritePng(
-        &writer, width, height, width * 4u, rgba8, bimg::TextureFormat::RGBA8, false, &err);
-    bx::close(&writer);
-    return written > 0;
 }
 
 } // namespace
@@ -71,7 +59,9 @@ bool finalizeScreenshotSidecar(const std::string& captureBase,const std::string&
 
     // bgfx's default callback writes an uncompressed 32-bit TGA. Require the
     // complete pixel payload before decoding; its file can exist while still writing.
-    std::ifstream input(tgaPath,std::ios::binary|std::ios::ate);
+    const auto nativeTgaPath = nativePathFromUtf8(tgaPath);
+    if (nativeTgaPath.empty()) return false;
+    std::ifstream input(nativeTgaPath,std::ios::binary|std::ios::ate);
     if(!input)return false;
     const auto bytes=input.tellg();input.seekg(0);
     uint8_t header[18]{};input.read(reinterpret_cast<char*>(header),18);
@@ -86,14 +76,14 @@ bool finalizeScreenshotSidecar(const std::string& captureBase,const std::string&
         return false;
     }
 
-    if (writePngFromRgba8(pngPath, image.width, image.height, image.rgba8.data())) {
+    if (publishRgba8Png(pngPath, image.width, image.height, image.rgba8.data(), true)) {
         std::fprintf(stderr, "[Renderer] screenshot saved: %s (%ux%u)\n",
                      pngPath.c_str(), image.width, image.height);
         if(captureBase!=outputBase) {
             std::error_code error;
-            std::filesystem::copy_file(tgaPath,screenshotTgaPath(outputBase),std::filesystem::copy_options::overwrite_existing,error);
+            std::filesystem::copy_file(nativeTgaPath,nativePathFromUtf8(screenshotTgaPath(outputBase)),std::filesystem::copy_options::overwrite_existing,error);
             if(error)std::fprintf(stderr,"[Renderer] screenshot TGA sidecar copy failed: %s\n",error.message().c_str());
-            std::filesystem::remove(tgaPath,error);
+            std::filesystem::remove(nativeTgaPath,error);
         }
         return true;
     }
@@ -113,7 +103,7 @@ void ScreenshotCaptureQueue::advance(bool finalAttempt) {
         if(finalizeScreenshotSidecar(request.capture,request.output)) {_pending.pop_front();continue;}
         if(!finalAttempt && _frame-request.submitted<120)return;
         std::fprintf(stderr,"[Renderer] screenshot callback incomplete or PNG unwritable: %s\n",request.output.c_str());
-        std::error_code error;std::filesystem::remove(screenshotTgaPath(request.capture),error);
+        std::error_code error;std::filesystem::remove(nativePathFromUtf8(screenshotTgaPath(request.capture)),error);
         _pending.pop_front();
     }
 }
