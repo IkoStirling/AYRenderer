@@ -112,8 +112,8 @@ TEST_CASE(vertex_layout_adds_skin_channels_when_imesh_has_skinweight)
 
     ayt::render::VertexLayoutDesc layout;
     CHECK(ayt::render::detail::vertexLayoutFromMesh(mesh, layout));
-    // pos+norm+uv = 32, BoneIndices = 4 (u8x4 non-normalized), BoneWeights = 16 (f32x4)
-    CHECK(layout.strideBytes() == 52u);
+    // Position, normal and UV take 32 bytes. Both skin channels are float4.
+    CHECK(layout.strideBytes() == 64u);
 
     // The layout must contain BoneIndices + BoneWeights channels.
     bgfx::VertexLayout bgfxLayout;
@@ -126,7 +126,7 @@ TEST_CASE(vertex_layout_adds_skin_channels_when_imesh_has_skinweight)
                  bgfxLayout.getOffset(bgfx::Attrib::TexCoord0),
                  bgfxLayout.getOffset(bgfx::Attrib::Indices),
                  bgfxLayout.getOffset(bgfx::Attrib::Weight));
-    CHECK(bgfxLayout.getStride() == 52u);
+    CHECK(bgfxLayout.getStride() == 64u);
     CHECK(bgfxLayout.has(bgfx::Attrib::Indices));
     CHECK(bgfxLayout.has(bgfx::Attrib::Weight));
     uint8_t componentCount = 0;
@@ -136,7 +136,7 @@ TEST_CASE(vertex_layout_adds_skin_channels_when_imesh_has_skinweight)
     bgfxLayout.decode(bgfx::Attrib::Indices, componentCount, componentType,
                       normalized, asInt);
     CHECK(componentCount == 4u);
-    CHECK(componentType == bgfx::AttribType::Uint8);
+    CHECK(componentType == bgfx::AttribType::Float);
     CHECK_FALSE(normalized);
     CHECK_FALSE(asInt);
 }
@@ -147,7 +147,10 @@ TEST_CASE(repack_writes_skin_weights_into_gpu_buffer)
 
     Mesh mesh;
     mesh.createCube(1.0f);
-    const auto weights = buildCubeSkinWeights();
+    auto weights = buildCubeSkinWeights();
+    weights[7].boneIndex[1] = 17u;
+    weights[7].boneIndex[2] = 65u;
+    weights[7].boneIndex[3] = 120u;
     mesh.debugSetSkinWeights(weights);
 
     ayt::render::VertexLayoutDesc layout;
@@ -159,34 +162,33 @@ TEST_CASE(repack_writes_skin_weights_into_gpu_buffer)
     CHECK(repacked.size()
           == static_cast<size_t>(bgfxLayout.getStride()) * mesh.getVertexCount());
 
-    // BoneIndices sits right after UV (offset 32). BoneWeights sits at 36.
-    // (32 bytes pos+norm+uv, then 4 bytes indices, then 16 bytes weights.)
+    // BoneIndices sits right after UV. BoneWeights follows its four floats.
     const uint16_t biOffset = bgfxLayout.getOffset(bgfx::Attrib::Indices);
     const uint16_t bwOffset = bgfxLayout.getOffset(bgfx::Attrib::Weight);
     CHECK(biOffset == 32u);
-    CHECK(bwOffset == 36u);
+    CHECK(bwOffset == 48u);
 
     // Verify vertex 7 (i % 4 == 3 -> bound to bone 3 with weight 1.0)
     const uint32_t stride = bgfxLayout.getStride();
     const uint8_t* v7 = repacked.data() + 7u * stride;
-    const uint8_t* indices7 = v7 + biOffset;
+    const float* indices7 = reinterpret_cast<const float*>(v7 + biOffset);
     const float* v7Weights = reinterpret_cast<const float*>(v7 + bwOffset);
     std::fprintf(stderr,
-                 "[SkinWeightTests] v7: idx=[%u %u %u %u] wt=[%.2f %.2f %.2f %.2f]\n",
+                 "[SkinWeightTests] v7: idx=[%.0f %.0f %.0f %.0f] wt=[%.2f %.2f %.2f %.2f]\n",
                  indices7[0], indices7[1], indices7[2], indices7[3],
                  v7Weights[0], v7Weights[1], v7Weights[2], v7Weights[3]);
-    CHECK(indices7[0] == 3u);
-    CHECK(indices7[1] == 0u);
-    CHECK(indices7[2] == 0u);
-    CHECK(indices7[3] == 0u);
+    CHECK(indices7[0] == 3.0f);
+    CHECK(indices7[1] == 17.0f);
+    CHECK(indices7[2] == 65.0f);
+    CHECK(indices7[3] == 120.0f);
     CHECK(v7Weights[0] == 1.0f);
     CHECK(v7Weights[1] == 0.0f);
     CHECK(v7Weights[2] == 0.0f);
     CHECK(v7Weights[3] == 0.0f);
 
     // Verify vertex 4 (i % 4 == 0 -> bound to bone 0)
-    const uint8_t* indices4 = repacked.data() + 4u * stride + biOffset;
-    CHECK(indices4[0] == 0u);
+    const auto* indices4 = reinterpret_cast<const float*>(repacked.data() + 4u * stride + biOffset);
+    CHECK(indices4[0] == 0.0f);
     const float* weights4 = reinterpret_cast<const float*>(
         repacked.data() + 4u * stride + bwOffset);
     CHECK(weights4[0] == 1.0f);

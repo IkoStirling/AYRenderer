@@ -273,11 +273,12 @@ bool vertexLayoutFromMesh(const ayt::resource::IMesh& mesh, VertexLayoutDesc& ou
         return false;
     }
 
-    // Phase 0 RD-02: append skin channels last (deterministic order).
-    // The skinnedAddon() preset adds BoneIndices (4x u8 non-normalized) + BoneWeights (4x f32).
+    // Phoskia's BLENDINDICES signature is float4. D3D11 does not numerically
+    // convert a UINT input element for that signature, so expand cooked
+    // indices to their exact float values before uploading them.
     if (hasSkin) {
-        const VertexLayoutDesc addon = VertexLayoutDesc::skinnedAddon();
-        if (!out.add(addon.elements[0]) || !out.add(addon.elements[1])) {
+        if (!out.add({VertexAttribute::BoneIndices, 4, VertexComponentType::Float, false})
+            || !out.add({VertexAttribute::BoneWeights, 4, VertexComponentType::Float, false})) {
             return false;
         }
     }
@@ -344,9 +345,7 @@ bool repackMeshVertices(const ayt::resource::IMesh& mesh,
         uint8_t               floatCount;
     };
 
-    // Phase 0 RD-02: the SkinWeight mesh attr maps to TWO bgfx channels
-    // (Indices u8 non-normalized + Weight f32, in this bgfx fork). Listed here so
-    // the loop handles both halves in deterministic order.
+    // SkinWeight lives in a separate CPU stream and maps to two float4 inputs.
     static const ChannelMap kChannels[] = {
         {MeshAttribute::Position,   bgfx::Attrib::Position,   3},
         {MeshAttribute::Normal,     bgfx::Attrib::Normal,     3},
@@ -375,19 +374,14 @@ bool repackMeshVertices(const ayt::resource::IMesh& mesh,
                     continue;
                 }
                 if (channel.bgfxAttr == bgfx::Attrib::Indices) {
-                    // bgfx::vertexPack with normalized=true expects the value in
-                    // [0,1] and re-encodes as uint8 = value * 255. IMesh stores
-                    // raw uint8 boneIndex; divide by 255 here so pack produces
-                    // the same byte.
                     const uint8_t* src = skinWeights[vertexIndex].boneIndex;
-                    constexpr float kInv255 = 1.0f / 255.0f;
                     float values[4] = {
-                        static_cast<float>(src[0]) * kInv255,
-                        static_cast<float>(src[1]) * kInv255,
-                        static_cast<float>(src[2]) * kInv255,
-                        static_cast<float>(src[3]) * kInv255
+                        static_cast<float>(src[0]),
+                        static_cast<float>(src[1]),
+                        static_cast<float>(src[2]),
+                        static_cast<float>(src[3])
                     };
-                    bgfx::vertexPack(values, true, channel.bgfxAttr, bgfxLayout,
+                    bgfx::vertexPack(values, false, channel.bgfxAttr, bgfxLayout,
                                      out.data(), vertexIndex);
                 } else {
                     // Weight (in this bgfx fork): 4 x f32 direct memcpy.

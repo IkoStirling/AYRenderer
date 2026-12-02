@@ -223,6 +223,10 @@ Renderer通过Resource通用报告回调确认已驻留Mesh/Material及linear/sR
 
 资源网格上传先准备不可变`MeshSubmissionInfo`，随GPU buffers共同入表和替换：范围、材质slot、
 局部中心及骨骼palette来自同一成功上传版本。非法输入拒绝时保留旧GPU和旧快照；L2-only卸载不改变L3。
+
+烘焙蒙皮网格的关节索引在上传时转为数值等价的 float4，与 Phoskia 的
+`BLENDINDICES` 顶点签名匹配。D3D11 由此正确读取每个区段的局部调色板槽。
+已有网格文件和着色器包可直接使用。
 快照不持有完整L2顶点/索引，不延长GPU寿命。Raw/procedural mesh仍可没有资产元数据。
 
 高级提取器通过`meshSubmissionInfo`查询；`resourceContextId`区分关闭重建/替换后的资源上下文，
