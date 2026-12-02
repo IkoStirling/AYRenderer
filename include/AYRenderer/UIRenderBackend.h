@@ -440,51 +440,29 @@ inline void uiTextWrapToLines(const float* advances, const std::vector<bool>& is
         return;
     }
 
-    // Effective per-glyph width includes the trailing letterSpacing, so
-    // prefix sums double as exact line widths for alignment.
-    std::vector<float> prefix(static_cast<size_t>(count) + 1u, 0.0f);
-    for (int i = 0; i < count; ++i) {
-        prefix[static_cast<size_t>(i) + 1u] =
-            prefix[static_cast<size_t>(i)] + advances[i] + letterSpacing;
-    }
-
-    int   lineStart = 0;
-    int   lastBreak = -1;  // last space index in the current line; -1 = none
-    float lineW     = 0.0f;
-    for (int i = 0; i < count; ++i) {
-        const float w = advances[i] + letterSpacing;
-        if (lineW + w <= maxWidth || lineW <= 0.0f) {
-            lineW += w;
-            if (isSpace[i]) {
-                lastBreak = i;
+    for (int begin = 0; begin < count;) {
+        int end = begin;
+        int wordEnd = begin;
+        float width = 0.0f;
+        float wordWidth = 0.0f;
+        while (end < count) {
+            const float next = width + (advances[end] + letterSpacing);
+            if (end != begin && width > 0.0f && next > maxWidth) break;
+            width = next;
+            if (isSpace[end]) {
+                wordEnd = end + 1;
+                wordWidth = width;
             }
-        } else {
-            if (lastBreak >= lineStart) {
-                // Word break: the space stays on the old line; the new line
-                // starts with glyphs (lastBreak+1 .. i].
-                outLines.push_back({lineStart, lastBreak + 1,
-                                    prefix[static_cast<size_t>(lastBreak) + 1u]
-                                        - prefix[static_cast<size_t>(lineStart)]});
-                lineStart = lastBreak + 1;
-                lineW     = prefix[static_cast<size_t>(i) + 1u]
-                          - prefix[static_cast<size_t>(lineStart)];
-                lastBreak = -1;
-            } else {
-                outLines.push_back({lineStart, i,
-                                    prefix[static_cast<size_t>(i)]
-                                        - prefix[static_cast<size_t>(lineStart)]});
-                lineStart = i;
-                lineW     = w;
-            }
-            if (isSpace[i]) {
-                lastBreak = i;
-            }
+            ++end;
         }
-    }
-    if (lineStart < count) {
-        outLines.push_back({lineStart, count,
-                            prefix[static_cast<size_t>(count)]
-                                - prefix[static_cast<size_t>(lineStart)]});
+        // After a word break, measure the suffix from its actual new line
+        // start. It may still require a hard break between clusters.
+        if (end < count && wordEnd > begin) {
+            end = wordEnd;
+            width = wordWidth;
+        }
+        outLines.push_back({begin, end, width});
+        begin = end;
     }
 }
 

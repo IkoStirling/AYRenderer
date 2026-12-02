@@ -291,6 +291,32 @@ TEST_CASE(ui_text_wrap_to_lines_pure_hard_break)
     CHECK(lines[1].end == 4);
 }
 
+TEST_CASE(ui_text_wrap_rechecks_the_suffix_after_a_word_break)
+{
+    const float advances[] = {4, 6, 23, 23};
+    const std::vector<bool> spaces{false, true, false, false};
+    std::vector<ayt::render::UiTextLineRange> lines;
+    ayt::render::uiTextWrapToLines(advances, spaces, 4, 40.0f, 0.0f, lines);
+    CHECK(lines.size() == 3);
+    if (lines.size() == 3) {
+        CHECK(lines[0].begin == 0 && lines[0].end == 2 && lines[0].width == 10.f);
+        CHECK(lines[1].begin == 2 && lines[1].end == 3 && lines[1].width == 23.f);
+        CHECK(lines[2].begin == 3 && lines[2].end == 4 && lines[2].width == 23.f);
+    }
+
+    if (!systemFontAvailable()) return;
+    TextHarness h;
+    const bool ready = h.init();
+    CHECK(ready);
+    if (!ready) return;
+    ayt::ui::IRenderBackend::TextStyle style;
+    style.fontFamily = L"Arial";
+    const auto one = h.ui.measureText(L"W", 24, style);
+    const auto wrapped = h.ui.measureText(L"i WW", 24, style, one.width * 1.75f);
+    CHECK(wrapped.width == one.width);
+    CHECK(wrapped.height == one.height * 3.0f);
+}
+
 TEST_CASE(ui_text_wrap_to_lines_pure_letter_spacing)
 {
     // Effective widths [15,15] (10 + ls 5) → both break.
