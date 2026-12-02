@@ -207,6 +207,41 @@ TEST_CASE(font_atlas_text_keeps_drawing_when_a_face_needs_more_pages)
 #endif
 }
 
+TEST_CASE(font_atlas_draws_at_half_scale_and_small_positive_sizes)
+{
+    using namespace ayt::render;
+    if (!systemFontAvailable()) SKIP_TEST("No system UI font is available");
+
+    Renderer renderer;
+    InitDesc desc;
+    desc.backend = Backend::Noop;
+    desc.width = 160;
+    desc.height = 80;
+    const bool ready = renderer.initialize(desc);
+    CHECK(ready);
+    if (!ready) return;
+
+    UIRenderBackend backend;
+    const bool uiReady = backend.initialize(renderer);
+    CHECK(uiReady);
+    if (uiReady) {
+        backend.setFramebufferSize(160, 80);
+        backend.setUiScale(0.5f);
+        const ayt::math::FRectangle bounds(4, 4, 152, 72);
+        const ayt::math::FVector4 tint(1, 1, 1, 1);
+        CHECK(backend.measureText(L"Test", 14).width > 0);
+        CHECK(backend.measureText(L"Test", 7).width > 0);
+        backend.beginFrame();
+        backend.drawText(bounds, L"Test", 14, tint);
+        CHECK(backend.getPendingUiItemCountForDebug() == 4u);
+        backend.drawText(bounds, L"Test", 0, tint);
+        CHECK(backend.getPendingUiItemCountForDebug() == 4u);
+        backend.endFrame();
+        backend.shutdown();
+    }
+    renderer.shutdown();
+}
+
 TEST_CASE(ui_render_backend_draw_text_with_font)
 {
     if (!systemFontAvailable()) {

@@ -110,6 +110,7 @@ struct UiPathSnapshot {
 // Sdf items arrive in P2.
 enum class UiItemKind : uint8_t {
     Flat,
+    ClippedGradient,
     Sdf,
     Mesh,
     PathFill,
@@ -131,8 +132,8 @@ struct UiItem {
     float      u1          = 1.0f;
     float      v1          = 1.0f;
     detail::UiGpuContext::SdfParams sdf;    // P2: kind==Sdf only; quad bounds
-    // Shape silhouette (Sdf only): the *content* rect. Differs from the
-    // draw quad (minX..maxY, expanded by shadow/outside-stroke/blur).
+    // Sdf: shape silhouette within the draw quad. ClippedGradient:
+    // original quad with the authored corner colors, clipped by minX..maxY.
     // Baked into vertices as (center, half-extent) at flush so SDF items
     // with identical sdf params can share one submission (run merging).
     float      shapeMinX    = 0.0f;
@@ -172,6 +173,10 @@ bool batchCompatible(const UiItem& a, const UiItem& b)
     }
     if (a.kind == UiItemKind::Flat) {
         return a.textureIdx == b.textureIdx;
+    }
+    if (a.kind == UiItemKind::ClippedGradient) {
+        return a.minX == b.minX && a.minY == b.minY
+            && a.maxX == b.maxX && a.maxY == b.maxY;
     }
     if (a.kind == UiItemKind::Sdf) {
         return sdfParamsEqual(a.sdf, b.sdf);
@@ -2580,6 +2585,8 @@ void UIRenderBackend::drawGradientRect(const ayt::math::FRectangle& bounds,
                                        const ayt::math::FVector4& bottomLeft,
                                        const ayt::math::FVector4& bottomRight)
 {
+    if (!(bounds.maxX - bounds.minX > 1.0e-5f)
+        || !(bounds.maxY - bounds.minY > 1.0e-5f)) return;
     if (_frame == nullptr) {
         _frame = std::make_unique<FrameState>();
     }
@@ -2589,34 +2596,17 @@ void UIRenderBackend::drawGradientRect(const ayt::math::FRectangle& bounds,
         return;
     }
 
-    // P1: a Flat item with per-corner colors — the existing shader
-    // interpolates v_color0 across the quad, so gradients are free.
-    // When clipping crops the quad, remap its corner colors against the
-    // original bounds as well. Reusing the authored corner colors on the
-    // smaller clipped quad would restart/stretch the gradient inside a
-    // damage rect instead of revealing the matching part of the original.
-    const float width = bounds.maxX - bounds.minX;
-    const float height = bounds.maxY - bounds.minY;
-    if (width <= 1.0e-5f || height <= 1.0e-5f) return;
-    const float left = std::clamp((clipped.minX - bounds.minX) / width, 0.0f, 1.0f);
-    const float right = std::clamp((clipped.maxX - bounds.minX) / width, 0.0f, 1.0f);
-    const float top = std::clamp((clipped.minY - bounds.minY) / height, 0.0f, 1.0f);
-    const float bottom = std::clamp((clipped.maxY - bounds.minY) / height, 0.0f, 1.0f);
-    const auto lerpColor = [](const ayt::math::FVector4& a,
-                              const ayt::math::FVector4& b, float t) {
-        return ayt::math::FVector4(
-            a.x + (b.x - a.x) * t,
-            a.y + (b.y - a.y) * t,
-            a.z + (b.z - a.z) * t,
-            a.w + (b.w - a.w) * t);
-    };
-    const auto sampleColor = [&](float x, float y) {
-        return lerpColor(lerpColor(topLeft, topRight, x),
-                         lerpColor(bottomLeft, bottomRight, x), y);
-    };
-
-    // Corner order matches flushFlatRun: TL TR BR BL.
+    // Keep the two authored triangles intact. A scissor limits coverage
+    // while preserving their diagonal and the original color interpolation.
     UiItem item;
+    if (clipped.minX != bounds.minX || clipped.minY != bounds.minY
+        || clipped.maxX != bounds.maxX || clipped.maxY != bounds.maxY) {
+        item.kind = UiItemKind::ClippedGradient;
+        item.shapeMinX = bounds.minX;
+        item.shapeMinY = bounds.minY;
+        item.shapeMaxX = bounds.maxX;
+        item.shapeMaxY = bounds.maxY;
+    }
     item.textureIdx = (_gpu != nullptr) ? _gpu->whiteTextureIdx()
                                         : detail::UiGpuContext::kInvalidIdx;
     item.state = blendStateBits(_frame->currentBlend);
@@ -2625,10 +2615,10 @@ void UIRenderBackend::drawGradientRect(const ayt::math::FRectangle& bounds,
     item.maxX = clipped.maxX;
     item.maxY = clipped.maxY;
     // PR-anim: gradient corners fade with the tree.
-    ayt::math::FVector4 tl = sampleColor(left, top);
-    ayt::math::FVector4 tr = sampleColor(right, top);
-    ayt::math::FVector4 bl = sampleColor(left, bottom);
-    ayt::math::FVector4 br = sampleColor(right, bottom);
+    ayt::math::FVector4 tl = topLeft;
+    ayt::math::FVector4 tr = topRight;
+    ayt::math::FVector4 bl = bottomLeft;
+    ayt::math::FVector4 br = bottomRight;
     const float op = _frame->opacityStack.back();
     tl.w *= op; tr.w *= op; bl.w *= op; br.w *= op;
     item.abgr[0] = toAbgr(tl);
@@ -3343,6 +3333,21 @@ void UIRenderBackend::flushColoredRects()
     auto flushFlatRun = [&](size_t begin, size_t end) {
         const UiItem& first = itemAt(begin);
         const size_t  count = end - begin;
+        const bool useScissor = first.kind == UiItemKind::ClippedGradient;
+        uint16_t left = 0, top = 0, right = 0, bottom = 0;
+        if (useScissor) {
+            const auto edge = [](float position, float limit) {
+                // Scissors use integer physical pixels and the gradient
+                // geometry uses pixel centers at n+0.5.
+                return static_cast<uint16_t>(std::clamp(std::ceil(position - 0.5f),
+                    0.0f, std::min(limit, static_cast<float>(UINT16_MAX))));
+            };
+            left = edge(pxX(first.minX), fbW);
+            top = edge(pxY(first.minY), fbH);
+            right = edge(pxX(first.maxX), fbW);
+            bottom = edge(pxY(first.maxY), fbH);
+            if (left >= right || top >= bottom) return;
+        }
 
         frame.scratchVertices.clear();
         frame.scratchIndices.clear();
@@ -3353,17 +3358,21 @@ void UIRenderBackend::flushColoredRects()
             const UiItem& it = itemAt(i);
             const uint32_t base = static_cast<uint32_t>(frame.scratchVertices.size());
             const float    z    = 0.0f;
+            const float minX = useScissor ? it.shapeMinX : it.minX;
+            const float minY = useScissor ? it.shapeMinY : it.minY;
+            const float maxX = useScissor ? it.shapeMaxX : it.maxX;
+            const float maxY = useScissor ? it.shapeMaxY : it.maxY;
 
-            frame.scratchVertices.push_back({toNdcX(pxX(it.minX), fbW), toNdcY(pxY(it.minY), fbH), z,
+            frame.scratchVertices.push_back({toNdcX(pxX(minX), fbW), toNdcY(pxY(minY), fbH), z,
                                              it.abgr[0], it.u0, it.v0,
                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
-            frame.scratchVertices.push_back({toNdcX(pxX(it.maxX), fbW), toNdcY(pxY(it.minY), fbH), z,
+            frame.scratchVertices.push_back({toNdcX(pxX(maxX), fbW), toNdcY(pxY(minY), fbH), z,
                                              it.abgr[1], it.u1, it.v0,
                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
-            frame.scratchVertices.push_back({toNdcX(pxX(it.maxX), fbW), toNdcY(pxY(it.maxY), fbH), z,
+            frame.scratchVertices.push_back({toNdcX(pxX(maxX), fbW), toNdcY(pxY(maxY), fbH), z,
                                              it.abgr[2], it.u1, it.v1,
                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
-            frame.scratchVertices.push_back({toNdcX(pxX(it.minX), fbW), toNdcY(pxY(it.maxY), fbH), z,
+            frame.scratchVertices.push_back({toNdcX(pxX(minX), fbW), toNdcY(pxY(maxY), fbH), z,
                                              it.abgr[3], it.u0, it.v1,
                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f});
 
@@ -3377,6 +3386,7 @@ void UIRenderBackend::flushColoredRects()
 
         // P1: state is uniform within a run (grouping key), pass first.state.
         setDrawStencil(first.stencilDepth);
+        if (useScissor) bgfx::setScissor(left, top, right - left, bottom - top);
         if (first.textureIdx == whiteIdx) {
             _gpu->submitColoredQuads(frame.activeViewId, *_adapter, first.state,
                                      frame.scratchVertices.data(),
@@ -3390,6 +3400,7 @@ void UIRenderBackend::flushColoredRects()
                                       sizeof(UiVertex), frame.scratchIndices.data(),
                                       static_cast<uint32_t>(frame.scratchIndices.size()));
         }
+        if (useScissor) bgfx::setScissor(UINT16_MAX);
         ++_drawCalls;
     };
 
@@ -3555,10 +3566,7 @@ void UIRenderBackend::flushColoredRects()
             continue;
         }
         size_t end = i + 1;
-        while (end < n && itemAt(end).kind == UiItemKind::Flat
-               && itemAt(end).textureIdx == it.textureIdx
-               && itemAt(end).state == it.state
-               && itemAt(end).stencilDepth == it.stencilDepth) {
+        while (end < n && batchCompatible(it, itemAt(end))) {
             ++end;
         }
         flushFlatRun(i, end);
@@ -3624,7 +3632,7 @@ ayt::ui::IRenderBackend::TextMetrics UIRenderBackend::measureText(
     const ayt::ui::IRenderBackend::TextStyle& style, float maxWidth) const
 {
     TextMetrics out{0.0f, 0.0f, 0.0f, 0.0f};
-    if (!_initialized || _fontAtlas == nullptr || fontSize < 8) {
+    if (!_initialized || _fontAtlas == nullptr || fontSize <= 0) {
         return out;
     }
 
@@ -3714,7 +3722,7 @@ ayt::ui::IRenderBackend::ShapedText UIRenderBackend::shapeText(
 {
     ShapedText out;
     out.metrics = measureText(text, fontSize, style);
-    if (!_initialized || _fontAtlas == nullptr || text.empty() || fontSize < 8) {
+    if (!_initialized || _fontAtlas == nullptr || text.empty() || fontSize <= 0) {
         return out;
     }
 
@@ -3830,7 +3838,7 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
 void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::wstring& text,
                                int fontSize, const ayt::ui::IRenderBackend::TextStyle& style)
 {
-    if (!_initialized || text.empty() || _width < 1 || _height < 1 || _gpu == nullptr
+    if (!_initialized || text.empty() || fontSize <= 0 || _width < 1 || _height < 1 || _gpu == nullptr
         || _adapter == nullptr || _fontAtlas == nullptr) {
         return;
     }

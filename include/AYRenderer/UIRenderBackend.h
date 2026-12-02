@@ -216,7 +216,7 @@ public:
     // (different signature). Implement both; the 2-color routes to the
     // 4-color path (top = both top corners, bottom = both bottom
     // corners), matching AYUI's MockRenderer + Test_UIGradientBlend
-    // semantics.
+    // semantics. Clipping preserves the original corner interpolation.
     void drawGradientRect(const ayt::math::FRectangle& bounds,
                           const ayt::math::FVector4& topColor,
                           const ayt::math::FVector4& bottomColor) override;

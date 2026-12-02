@@ -105,6 +105,24 @@ TEST_CASE(ui_gradient_blend_two_color_routes_to_four)
     CHECK(h.ui.getDrawCallCount() == 1);
 }
 
+TEST_CASE(ui_gradient_blend_merges_only_compatible_clipped_gradients)
+{
+    Harness h;
+    CHECK(h.init());
+    h.ui.setBatchMode(ayt::render::UIRenderBackend::BatchMode::OrderedRuns);
+    h.ui.beginFrame();
+    h.ui.pushClip({15, 15, 75, 50});
+    drawGradientAt(h.ui, 0, 0, 100, 80);
+    drawGradientAt(h.ui, 0, 0, 90, 70);
+    h.ui.popClip();
+    h.ui.pushClip({125, 15, 185, 50});
+    drawGradientAt(h.ui, 110, 0, 100, 80);
+    h.ui.popClip();
+    drawRectAt(h.ui, 210, 0, 30, 30);
+    h.ui.endFrame();
+    CHECK(h.ui.getDrawCallCount() == 3);
+}
+
 TEST_CASE(ui_gradient_blend_mode_breaks_runs)
 {
     Harness h;

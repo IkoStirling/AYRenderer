@@ -274,7 +274,7 @@ ayt::font::IFont* BgfxFontAtlas::registerFontForSize(int pixelSize)
 
 ayt::font::IFont* BgfxFontAtlas::acquireFont(int pixelSize)
 {
-    if (_fontManager == nullptr || pixelSize < 8) {
+    if (_fontManager == nullptr || pixelSize <= 0) {
         return nullptr;
     }
 
@@ -296,7 +296,7 @@ ayt::font::IFont* BgfxFontAtlas::acquireFont(const wchar_t* familyName,
                                               int fontWeight,
                                               bool italic)
 {
-    if (_fontManager == nullptr || pixelSize < 8) return nullptr;
+    if (_fontManager == nullptr || pixelSize <= 0) return nullptr;
     const bool bold = fontWeight >= 600;
     std::wstring family = familyName != nullptr ? familyName : L"";
     if (family.empty() && !bold && !italic) return acquireFont(pixelSize);
