@@ -242,4 +242,47 @@ TEST_CASE(RenderTargetPool_CategoryBudgetIsolatesRetainedUiFromFrameGraph)
     adapter.shutdown();
 }
 
+TEST_CASE(RenderTargetPool_CategoryShrinkEvictsReleasedTargetsAfterQuarantine)
+{
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    init.width = 64;
+    init.height = 64;
+    init.vsync = false;
+    CHECK_TRUE(adapter.initialize(init));
+    if (!adapter.isInitialized()) return;
+
+    RenderTargetPool pool(adapter);
+    pool.setDeferredFrames(2);
+    RenderTargetKey key;
+    key.width = key.height = 32;
+    constexpr auto category = RenderTargetPoolCategory::RetainedUi;
+    constexpr size_t bytes = 32u * 32u * 4u;
+    const auto ui = pool.acquire(key, false, category);
+    const auto graph = pool.acquire(key);
+    CHECK_TRUE(ui.isValid());
+    CHECK_TRUE(graph.isValid());
+
+    pool.setCategoryBudgetBytes(category, 0u);
+    CHECK_TRUE(pool.isValid(ui));
+    pool.release(ui);
+    pool.beginFrame();
+    CHECK(pool.stats().allocatedBytes == 2u * bytes);
+    pool.beginFrame();
+    CHECK_FALSE(pool.acquire(key, false, category).isValid());
+    CHECK(pool.stats().reuses == 0u);
+    CHECK(pool.stats().budgetMisses == 1u);
+    CHECK(pool.stats().allocatedBytes == bytes);
+    CHECK_TRUE(pool.isValid(graph));
+
+    pool.setCategoryBudgetBytes(category, bytes);
+    const auto restored = pool.acquire(key, false, category);
+    CHECK_TRUE(restored.isValid());
+    pool.release(restored);
+    pool.release(graph);
+    pool.shutdown();
+    adapter.shutdown();
+}
+
 TEST_SUITE_END

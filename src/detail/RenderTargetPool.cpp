@@ -22,6 +22,12 @@ RenderTargetPool::~RenderTargetPool()
 void RenderTargetPool::beginFrame()
 {
     ++_frameIndex;
+    for (size_t index = 0; index < _categoryBudgets.size(); ++index) {
+        if (_categoryBudgets[index] < _allocatedBytes) {
+            trimCategoryToBytes(static_cast<RenderTargetPoolCategory>(index),
+                                _categoryBudgets[index]);
+        }
+    }
     trimToBudget();
 }
 
@@ -29,8 +35,19 @@ PooledRenderTargetHandle RenderTargetPool::acquire(const RenderTargetKey& key,
                                                    bool allowBudgetOverflow,
                                                    RenderTargetPoolCategory category)
 {
-    if (_adapter == nullptr || !_adapter->isInitialized()
+    const size_t categoryIndex = static_cast<size_t>(category);
+    if (categoryIndex >= _categoryBudgets.size()
+        || _adapter == nullptr || !_adapter->isInitialized()
         || key.width == 0 || key.height == 0 || key.sampleCount != 1) {
+        return {};
+    }
+
+    const size_t requestedBytes = estimateBytes(key);
+    const size_t categoryBudget = _categoryBudgets[categoryIndex];
+    if (!allowBudgetOverflow
+        && (requestedBytes > _budgetBytes || requestedBytes > categoryBudget)) {
+        ++_budgetMisses;
+        ++_categoryBudgetMisses[categoryIndex];
         return {};
     }
 
@@ -46,28 +63,21 @@ PooledRenderTargetHandle RenderTargetPool::acquire(const RenderTargetKey& key,
         ++entry.generation;
         if (entry.generation == 0) ++entry.generation;
         ++_reuses;
-        ++_categoryReuses[static_cast<size_t>(category)];
+        ++_categoryReuses[categoryIndex];
         return {slot, entry.generation};
     }
 
-    const size_t requestedBytes = estimateBytes(key);
     if (!allowBudgetOverflow) {
-        const size_t categoryBudget = categoryBudgetBytes(category);
-        if (requestedBytes > _budgetBytes || requestedBytes > categoryBudget) {
-            ++_budgetMisses;
-            ++_categoryBudgetMisses[static_cast<size_t>(category)];
-            return {};
-        }
         trimCategoryToBytes(category, categoryBudget - requestedBytes);
         if (allocatedBytes(category) > categoryBudget - requestedBytes) {
             ++_budgetMisses;
-            ++_categoryBudgetMisses[static_cast<size_t>(category)];
+            ++_categoryBudgetMisses[categoryIndex];
             return {};
         }
         trimToBytes(_budgetBytes - requestedBytes);
         if (_allocatedBytes > _budgetBytes - requestedBytes) {
             ++_budgetMisses;
-            ++_categoryBudgetMisses[static_cast<size_t>(category)];
+            ++_categoryBudgetMisses[categoryIndex];
             return {};
         }
     }
@@ -113,7 +123,7 @@ PooledRenderTargetHandle RenderTargetPool::acquire(const RenderTargetKey& key,
     _allocatedBytes += entry.estimatedBytes;
     _peakAllocatedBytes = std::max(_peakAllocatedBytes, _allocatedBytes);
     ++_allocations;
-    ++_categoryAllocations[static_cast<size_t>(category)];
+    ++_categoryAllocations[categoryIndex];
     return {slot, entry.generation};
 }
 

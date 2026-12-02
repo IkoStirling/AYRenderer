@@ -87,7 +87,8 @@ public:
 
     // `allowBudgetOverflow=true` preserves the FrameGraph's historical soft
     // budget. Retained UI uses false so pressure can degrade to immediate
-    // rendering instead of growing GPU memory without bound.
+    // rendering instead of growing GPU memory without bound. A strict request
+    // whose target exceeds either budget is rejected before exact-key reuse.
     PooledRenderTargetHandle acquire(const RenderTargetKey& key,
                                      bool allowBudgetOverflow = true,
                                      RenderTargetPoolCategory category =
