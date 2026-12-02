@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -98,6 +99,16 @@ void applyMaterialParameter(RenderResourceManager& mgr,
     }
     case MaterialParamType::Float: {
         mgr.setMaterialFloat(handle, name, material.getFloat(name));
+        break;
+    }
+    case MaterialParamType::Int: {
+        // Phoskia reads the first word of the Vec4 slot with floatBitsToInt.
+        mgr.setMaterialFloat(handle, name, std::bit_cast<float>(int32_t(material.getInt(name))));
+        break;
+    }
+    case MaterialParamType::Bool: {
+        // The corresponding unsigned word is compared to zero in the shader.
+        mgr.setMaterialFloat(handle, name, std::bit_cast<float>(uint32_t(material.getBool(name) != 0)));
         break;
     }
     case MaterialParamType::Float2: {
