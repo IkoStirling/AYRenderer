@@ -354,4 +354,110 @@ TEST_CASE(closing_one_ui_backend_keeps_other_same_pool_flat_and_sdf_pixels_alive
 #endif
 }
 
+TEST_CASE(alpha_render_targets_and_retained_layers_apply_opacity_once)
+{
+#ifdef _WIN32
+    const auto* backend = std::getenv("AY_TAA_GPU_TEST");
+    if (!backend || !*backend) SKIP_TEST("Isolated D3D11/12 device required");
+    using namespace ayt::render;
+    using ayt::ui::IRenderBackend;
+
+    constexpr uint16_t width = 152;
+    constexpr uint16_t height = 64;
+    const auto window = CreateWindowExW(0, L"STATIC", L"UI alpha compositing", WS_OVERLAPPED,
+        0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(window != nullptr);
+    if (!window) return;
+    struct WindowCleanup { HWND window; ~WindowCleanup() { DestroyWindow(window); } } cleanup{window};
+
+    Renderer renderer;
+    InitDesc init;
+    init.windowHandle = window;
+    init.width = width;
+    init.height = height;
+    init.msaa = 0;
+    init.vsync = false;
+    init.backend = std::string_view(backend) == "d3d12" ? Backend::Direct3D12 : Backend::Direct3D11;
+    CHECK(renderer.initialize(init));
+    if (!renderer.isInitialized()) return;
+    CHECK(bgfx::getRendererType() == (init.backend == Backend::Direct3D12
+        ? bgfx::RendererType::Direct3D12 : bgfx::RendererType::Direct3D11));
+    UIRenderBackend ui;
+    CHECK(ui.initialize(renderer));
+    if (!ui.isInitialized()) return;
+    ui.setFramebufferSize(width, height);
+
+    const auto target = ui.createRenderTarget(24, 24, true);
+    IRenderBackend::LayerDesc layerDesc;
+    layerDesc.logicalBounds = {0, 0, 24, 24};
+    layerDesc.clearMode = IRenderBackend::LayerClearMode::Transparent;
+    const auto layer = ui.createLayer(layerDesc);
+    CHECK(target.isValid());
+    CHECK(layer.isValid());
+    const auto path = std::filesystem::temp_directory_path() /
+        (std::string("ay-ui-alpha-") + backend + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".png");
+    for (int frame = 0; frame < 18; ++frame) {
+        ClearDesc clear;
+        clear.r = clear.g = clear.b = 0;
+        clear.a = 1;
+        renderer.beginCompositeFrame(clear, width, height);
+        renderer.render(RenderScene{});
+        ui.beginFrame();
+        if (frame == 0) {
+            ui.bindRenderTarget(target);
+            ui.drawRect({0, 0, 24, 24}, {1, 0, 0, .5f});
+            ui.bindRenderTarget({-1});
+            IRenderBackend::LayerPaint paint;
+            paint.damage = layerDesc.logicalBounds;
+            paint.fullRedraw = true;
+            const bool started = ui.beginLayerPaint(layer, paint);
+            CHECK(started);
+            if (started) {
+                ui.drawRect(layerDesc.logicalBounds, {1, 0, 0, 1});
+                ui.endLayerPaint(layer);
+            }
+        }
+        ui.drawRect({4, 16, 28, 40}, {1, 0, 0, .5f});
+        ui.blitRenderTarget(target, {34, 16, 58, 40});
+        ui.pushOpacity(.5f);
+        ui.blitRenderTarget(target, {64, 16, 88, 40});
+        ui.compositeLayer(layer, {94, 16, 118, 40});
+        ui.popOpacity();
+        ui.pushOpacity(0);
+        ui.compositeLayer(layer, {124, 16, 148, 40});
+        ui.popOpacity();
+        ui.endFrame();
+        if (frame == 12) CHECK(renderer.captureScreenshot(path.string()));
+        renderer.endFrame();
+    }
+
+    const auto image = detail::decodeImageFile(path.string());
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    CHECK(image.width == width);
+    CHECK(image.height == height);
+    CHECK(image.rgba8.size() == size_t(width) * height * 4);
+    if (image.rgba8.size() == size_t(width) * height * 4) {
+        constexpr int expected[] = {127, 127, 63, 127, 0};
+        std::cout << "[UiAlpha] backend=" << backend;
+        for (size_t region = 0; region < std::size(expected); ++region) {
+            const auto offset = (size_t(28) * width + 16 + region * 30) * 4;
+            const int red = image.rgba8[offset];
+            std::cout << ' ' << red;
+            CHECK(std::abs(red - expected[region]) <= 1);
+            CHECK(image.rgba8[offset + 1] == 0);
+            CHECK(image.rgba8[offset + 2] == 0);
+        }
+        std::cout << '\n';
+    }
+    ui.releaseLayer(layer);
+    ui.releaseRenderTarget(target);
+    ui.shutdown();
+    renderer.shutdown();
+#else
+    SKIP_TEST("Windows D3D device required");
+#endif
+}
+
 TEST_SUITE_END

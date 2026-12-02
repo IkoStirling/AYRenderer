@@ -1577,10 +1577,12 @@ void UIRenderBackend::blitRenderTarget(RenderTargetHandle source,
     const bgfx::TextureHandle texture = _targetPool->texture(it->second.pooled);
     if (!detail::BGFXAdapter::isValid(texture)) return;
     const bool flipV = _adapter != nullptr && _adapter->capsOriginBottomLeft();
+    const bool premultiplied = it->second.desc.hasAlpha
+        && _frame->currentBlend == ayt::ui::BlendMode::Normal;
     emitClippedTexturedQuad(destBounds, texture.idx,
         ayt::math::FRectangle(0, flipV ? 1.0f : 0.0f,
                              1, flipV ? 0.0f : 1.0f),
-        ayt::math::FVector4(1, 1, 1, 1));
+        ayt::math::FVector4(1, 1, 1, 1), premultiplied);
 }
 
 UIRenderBackend::LayerHandle UIRenderBackend::createLayer(const LayerDesc& desc)
@@ -1839,8 +1841,7 @@ void UIRenderBackend::compositeLayer(LayerHandle layer,
     emitClippedTexturedQuad(backingDest, texture.idx,
         ayt::math::FRectangle(0, flipV ? 1.0f : 0.0f,
                              1, flipV ? 0.0f : 1.0f),
-        ayt::math::FVector4(alpha, alpha, alpha, alpha),
-        premultipliedOverStateBits());
+        ayt::math::FVector4(alpha, alpha, alpha, alpha), true);
     popClip();
     ++_frame->layerStats.composites;
     if (it->second.lastPaintFrame != _frame->frameIndex) {
@@ -3058,7 +3059,7 @@ void UIRenderBackend::emitClippedTexturedQuad(const ayt::math::FRectangle& bound
                                               uint16_t textureIdx,
                                               const ayt::math::FRectangle& uv,
                                               const ayt::math::FVector4& tint,
-                                              uint64_t stateOverride)
+                                              bool premultipliedOver)
 {
     if (_frame == nullptr) {
         _frame = std::make_unique<FrameState>();
@@ -3088,14 +3089,16 @@ void UIRenderBackend::emitClippedTexturedQuad(const ayt::math::FRectangle& bound
         v1 = uv.minY + (uv.maxY - uv.minY) * bf;
     }
 
-    // PR-anim: alpha rides the tint (shader does v_color0 * sample);
-    // opacity==1 keeps 0xFFFFFFFF.
+    // Straight sources apply opacity via alpha. Premultiplied sources already
+    // carry coverage in RGB and must fade color by the same factor.
+    const float opacity = _frame->opacityStack.back();
+    const float colorScale = premultipliedOver ? opacity : 1.0f;
     const uint32_t abgr = toAbgr(ayt::math::FVector4(
-        tint.x, tint.y, tint.z, tint.w * _frame->opacityStack.back()));
+        tint.x * colorScale, tint.y * colorScale, tint.z * colorScale, tint.w * opacity));
     UiItem item;
     item.textureIdx = textureIdx;
-    item.state      = stateOverride != 0
-        ? stateOverride : blendStateBits(_frame->currentBlend);
+    item.state      = premultipliedOver
+        ? premultipliedOverStateBits() : blendStateBits(_frame->currentBlend);
     item.minX       = clipped.minX;
     item.minY       = clipped.minY;
     item.maxX       = clipped.maxX;

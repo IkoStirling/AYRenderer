@@ -111,6 +111,8 @@ public:
     void releaseRenderTarget(RenderTargetHandle target) override;
     void bindRenderTarget(RenderTargetHandle target) override;
     void* getRenderTargetTexture(RenderTargetHandle target) override;
+    /// Normal blits of alpha targets composite premultiplied RGB and apply the
+    /// current UI opacity to both color and coverage.
     void blitRenderTarget(RenderTargetHandle source,
                           const ayt::math::FRectangle& destBounds) override;
 
@@ -138,6 +140,7 @@ public:
     bool updateLayer(LayerHandle layer, const LayerDesc& desc) override;
     bool beginLayerPaint(LayerHandle layer, const LayerPaint& paint) override;
     void endLayerPaint(LayerHandle layer) override;
+    /// Multiplies the requested opacity by the active ancestor opacity stack.
     void compositeLayer(LayerHandle layer,
                         const ayt::math::FRectangle& destBounds,
                         float opacity = 1.0f) override;
@@ -336,12 +339,12 @@ private:
                           const ayt::math::FVector4& tint);
     // Textured-quad entry shared by drawRect(texture) / drawWithAlpha /
     // drawNinePatch: CPU-clips and remaps UVs by the clip fraction so a
-    // partially-clipped quad crops instead of stretching (tint alpha rides
-    // the opacity stack like every color-emitting entry).
+    // partially-clipped quad crops instead of stretching. Source-over draws of
+    // premultiplied surfaces apply the opacity stack to color and alpha.
     void emitClippedTexturedQuad(const ayt::math::FRectangle& bounds, uint16_t textureIdx,
                                  const ayt::math::FRectangle& uv,
                                  const ayt::math::FVector4& tint,
-                                 uint64_t stateOverride = 0);
+                                 bool premultipliedOver = false);
     bool resolveTextureHandle(void* handle, uint16_t& textureIdx,
                               uint16_t& width, uint16_t& height) const;
     bool ensureRenderTarget(int targetId);
