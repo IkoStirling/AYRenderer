@@ -242,6 +242,47 @@ TEST_CASE(font_atlas_draws_at_half_scale_and_small_positive_sizes)
     renderer.shutdown();
 }
 
+TEST_CASE(font_atlas_clips_a_single_line_to_its_own_bounds)
+{
+    using namespace ayt::render;
+    if (!systemFontAvailable()) SKIP_TEST("No system UI font is available");
+
+    Renderer renderer;
+    InitDesc desc;
+    desc.backend = Backend::Noop;
+    desc.width = 320;
+    desc.height = 160;
+    const bool ready = renderer.initialize(desc);
+    CHECK(ready);
+    if (!ready) return;
+
+    UIRenderBackend backend;
+    const bool uiReady = backend.initialize(renderer);
+    CHECK(uiReady);
+    if (uiReady) {
+        backend.setFramebufferSize(320, 160);
+        const std::wstring label = L"WWWWWW";
+        const ayt::math::FRectangle narrow(10, 10, 28, 80);
+        const ayt::math::FRectangle wide(10, 10, 280, 80);
+        const ayt::math::FVector4 tint(1, 1, 1, 1);
+        const auto submitted = [&](const ayt::math::FRectangle& bounds, bool parentClip) {
+            backend.beginFrame();
+            if (parentClip) backend.pushClip(narrow);
+            backend.drawText(bounds, label, 24, tint);
+            if (parentClip) backend.popClip();
+            const auto count = backend.getPendingUiItemCountForDebug();
+            backend.endFrame();
+            return count;
+        };
+        CHECK(submitted(wide, false) == label.size());
+        const auto clipped = submitted(narrow, false);
+        CHECK(clipped > 0u && clipped < label.size());
+        CHECK(clipped == submitted(wide, true));
+        backend.shutdown();
+    }
+    renderer.shutdown();
+}
+
 TEST_CASE(ui_render_backend_draw_text_with_font)
 {
     if (!systemFontAvailable()) {

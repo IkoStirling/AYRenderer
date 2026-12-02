@@ -4057,6 +4057,9 @@ void UIRenderBackend::drawText(const ayt::math::FRectangle& bounds, const std::w
         const float y1 = y0 + static_cast<float>(glyphH) / scale;
 
         ayt::math::FRectangle glyphBounds(x0, y0, x1, y1);
+        if (!style.wrapToBounds) {
+            glyphBounds = intersectRect(glyphBounds, clippedBounds);
+        }
         if (!clipRect(glyphBounds)) {
             return;
         }
