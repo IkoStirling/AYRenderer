@@ -77,9 +77,9 @@ Vec3 sourceSample(const uint8_t* pixels, uint16_t size, Vec3 d)
         if (d.z >= 0.0f) { face = 4; u =  d.x/az; v = -d.y/az; }
         else             { face = 5; u = -d.x/az; v = -d.y/az; }
     }
-    const float fx = std::clamp((u * 0.5f + 0.5f) * (size - 1u), 0.0f,
+    const float fx = std::clamp((u * 0.5f + 0.5f) * size - 0.5f, 0.0f,
                                 static_cast<float>(size - 1u));
-    const float fy = std::clamp((v * 0.5f + 0.5f) * (size - 1u), 0.0f,
+    const float fy = std::clamp((v * 0.5f + 0.5f) * size - 0.5f, 0.0f,
                                 static_cast<float>(size - 1u));
     const uint32_t x0 = static_cast<uint32_t>(fx);
     const uint32_t y0 = static_cast<uint32_t>(fy);
@@ -198,6 +198,13 @@ IblCpuSet buildIblCpuSet(const uint8_t* sourceFacesRgba8,
                     const float u = (x + 0.5f) * 2.0f / mipSize - 1.0f;
                     const float v = (y + 0.5f) * 2.0f / mipSize - 1.0f;
                     const Vec3 n = faceDirection(face, u, v);
+                    const size_t pixel = static_cast<size_t>(face)*mipSize*mipSize
+                        + static_cast<size_t>(y)*mipSize + x;
+                    if (mip == 0) {
+                        // Zero roughness is the mirror direction at the output texel center.
+                        writePixel(cube.rgba8, pixel, sourceSample(sourceFacesRgba8, sourceSize, n));
+                        continue;
+                    }
                     const Vec3 view = n;
                     Vec3 sum{};
                     float weight = 0.0f;
@@ -212,8 +219,6 @@ IblCpuSet buildIblCpuSet(const uint8_t* sourceFacesRgba8,
                             weight += ndotl;
                         }
                     }
-                    const size_t pixel = static_cast<size_t>(face)*mipSize*mipSize
-                        + static_cast<size_t>(y)*mipSize + x;
                     writePixel(cube.rgba8, pixel,
                                sum * (1.0f / std::max(weight, 1.0e-6f)));
                 }

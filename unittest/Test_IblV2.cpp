@@ -73,4 +73,37 @@ TEST_CASE(invalid_source_returns_empty_set)
         CHECK(ibl.brdfLutRgba8.empty());
 }
 
+TEST_CASE(zero_roughness_cubemap_prefilter_centers_on_the_source_texels)
+{
+    constexpr uint16_t size = 4;
+    std::vector<uint8_t> source(size * size * 6 * 4);
+    for (size_t face = 0; face < 6; ++face) {
+        for (size_t y = 0; y < size; ++y) {
+            for (size_t x = 0; x < size; ++x) {
+                const auto pixel = (face * size * size + y * size + x) * 4;
+                source[pixel] = (x % 2) * 255;
+                source[pixel + 1] = (y % 2) * 255;
+                source[pixel + 2] = face * 32;
+                source[pixel + 3] = 255;
+            }
+        }
+    }
+    const auto sameSize = buildIblCpuSet(source.data(), size, 2, size, 4, 64);
+    CHECK(!sameSize.prefilteredMips.empty());
+    if (!sameSize.prefilteredMips.empty()) {
+        CHECK(sameSize.prefilteredMips.front().rgba8 == source);
+    }
+    const auto smaller = buildIblCpuSet(source.data(), size, 2, size / 2, 4, 64);
+    CHECK(!smaller.prefilteredMips.empty());
+    if (!smaller.prefilteredMips.empty()) {
+        const auto& pixels = smaller.prefilteredMips.front().rgba8;
+        CHECK(pixels.size() == 2 * 2 * 6 * 4);
+        for (size_t offset = 0; offset + 3 < pixels.size(); offset += 4) {
+            CHECK(pixels[offset] >= 127 && pixels[offset] <= 128);
+            CHECK(pixels[offset + 1] >= 127 && pixels[offset + 1] <= 128);
+            CHECK(pixels[offset + 2] == (offset / 16) * 32);
+        }
+    }
+}
+
 TEST_SUITE_END
