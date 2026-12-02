@@ -2508,21 +2508,13 @@ void UIRenderBackend::pushTransform(const ayt::math::Float4x4& transform)
     const float tx = transform(0, 3);
     const float ty = transform(1, 3);
     const auto nearZero = [](float value) { return std::fabs(value) < 0.0001f; };
-    bool supported = std::isfinite(sx) && std::isfinite(sy) &&
+    const bool supported = std::isfinite(sx) && std::isfinite(sy) &&
         std::isfinite(tx) && std::isfinite(ty) && sx > 0.0001f &&
         std::fabs(sx - sy) < 0.0001f && nearZero(transform(0, 1)) &&
         nearZero(transform(1, 0)) && nearZero(transform(0, 2)) &&
         nearZero(transform(1, 2)) && nearZero(transform(2, 0)) &&
         nearZero(transform(2, 1)) && nearZero(transform(3, 0)) &&
         nearZero(transform(3, 1)) && nearZero(transform(3, 2));
-    if (supported) {
-        for (const UiClipEntry& clip : frame.clipStack) {
-            if (clip.pathClip) {
-                supported = false;
-                break;
-            }
-        }
-    }
     if (!supported) {
         frame.transformStack.push_back(std::move(saved));
         return;
@@ -2531,6 +2523,8 @@ void UIRenderBackend::pushTransform(const ayt::math::Float4x4& transform)
     // Items are converted to physical coordinates only at flush time, so a
     // state change needs a batch boundary. This costs one boundary per
     // transformed subtree, not one per widget or primitive.
+    // Flush ancestor path masks under their original transform before changing
+    // the coarse clip bounds to the descendant's local coordinate space.
     flushColoredRects();
     saved.applied = true;
     saved.uiScale = frame.uiScale;

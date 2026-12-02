@@ -207,7 +207,8 @@ public:
     // The UI backend supports the axis-aligned uniform scale + translation
     // subset used by retained editor viewports. Transform boundaries flush
     // the current batch, preserving ordering while keeping the normal fast
-    // path unchanged for trees that do not use a transform.
+    // path unchanged for trees that do not use a transform. Active ancestor
+    // path masks stay in framebuffer coordinates across the transform.
     void pushTransform(const ayt::math::Float4x4& transform) override;
     void popTransform() override;
     // IAYRenderBackend declares the 2-color (vertical) variant as

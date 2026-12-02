@@ -56,4 +56,25 @@ TEST_CASE(ui_backend_recovers_unbalanced_viewport_transform_next_frame) {
     CHECK_FLOAT_EQ(backend.getUiScale(), 2.0f, 1e-6f);
 }
 
+TEST_CASE(ui_backend_applies_uniform_transform_inside_a_path_clip) {
+    UIRenderBackend backend;
+    backend.beginFrame();
+    const auto path = backend.createPath();
+    backend.addPathRect(path, {4, 4, 300, 180});
+    backend.pushPathClip(path);
+
+    const ayt::math::Float4x4 transform(
+        2.0f, 0.0f, 0.0f, 90.0f,
+        0.0f, 2.0f, 0.0f, 15.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f);
+    backend.pushTransform(transform);
+    CHECK_FLOAT_EQ(backend.getUiScale(), 2.0f, 1e-6f);
+    backend.popTransform();
+    CHECK_FLOAT_EQ(backend.getUiScale(), 1.0f, 1e-6f);
+    backend.popClip();
+    backend.releasePath(path);
+    backend.endFrame();
+}
+
 TEST_SUITE_END
