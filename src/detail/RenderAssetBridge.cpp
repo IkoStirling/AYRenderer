@@ -59,6 +59,30 @@ bool addMeshFloatAttribute(VertexLayoutDesc& layout,
     return layout.add(element);
 }
 
+uint32_t materialSamplerFlags(const ayt::resource::IMaterial& material,
+                              std::string_view textureBinding)
+{
+    const std::string name = "__ayTexture." + std::string(textureBinding) + ".sampler";
+    if (!material.hasParameter(name.c_str())
+        || material.getParameterType(name.c_str()) != MaterialParamType::Float4)
+        return shader::DefaultTextureSamplerFlags;
+
+    float sampler[4]{};
+    material.getFloat4(name.c_str(), sampler);
+    const float u = sampler[0], v = sampler[1], min = sampler[2], mag = sampler[3];
+    const auto validWrap = [](float mode) { return mode == 10497 || mode == 33071 || mode == 33648; };
+    if (!validWrap(u) || !validWrap(v)) return shader::DefaultTextureSamplerFlags;
+    uint32_t flags = 0;
+    if (u == 33071) flags |= BGFX_SAMPLER_U_CLAMP;
+    if (u == 33648) flags |= BGFX_SAMPLER_U_MIRROR;
+    if (v == 33071) flags |= BGFX_SAMPLER_V_CLAMP;
+    if (v == 33648) flags |= BGFX_SAMPLER_V_MIRROR;
+    if (min == 9728 || min == 9984 || min == 9986) flags |= BGFX_SAMPLER_MIN_POINT;
+    if (mag == 9728) flags |= BGFX_SAMPLER_MAG_POINT;
+    if (min == 9984 || min == 9985) flags |= BGFX_SAMPLER_MIP_POINT;
+    return flags;
+}
+
 void applyMaterialParameter(RenderResourceManager& mgr,
                             const ayt::resource::IMaterial& material,
                             const std::string& materialPath,
@@ -108,7 +132,7 @@ void applyMaterialParameter(RenderResourceManager& mgr,
         const bool srgb = ayt::resource::materialTextureUsesSrgb(name);
         const TextureHandle texture = mgr.loadTexture(texturePath, srgb);
         if (texture.isValid()) {
-            mgr.setMaterialTexture(handle, name, texture);
+            mgr.setMaterialTexture(handle, name, texture, materialSamplerFlags(material, name));
             static uint32_t s_textureContractLogCount = 0;
             if (s_textureContractLogCount++ < 128) {
                 std::fprintf(stderr,

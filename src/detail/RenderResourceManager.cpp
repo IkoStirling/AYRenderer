@@ -1556,6 +1556,14 @@ void RenderResourceManager::setMaterialTexture(MaterialHandle material,
                                                const char* textureBindingName,
                                                TextureHandle texture)
 {
+    setMaterialTexture(material, textureBindingName, texture, shader::DefaultTextureSamplerFlags);
+}
+
+void RenderResourceManager::setMaterialTexture(MaterialHandle material,
+                                               const char* textureBindingName,
+                                               TextureHandle texture,
+                                               uint32_t samplerFlags)
+{
     if (!material.isValid() || textureBindingName == nullptr || !texture.isValid()) {
         return;
     }
@@ -1578,7 +1586,8 @@ void RenderResourceManager::setMaterialTexture(MaterialHandle material,
     for (GpuMaterial::TextureSlot& slot : mat.textures) {
         if (slot.name == textureBindingName) {
             slot.binding = binding;
-            slot.texture   = texture;
+            slot.texture = texture;
+            slot.samplerFlags = samplerFlags;
             return;
         }
     }
@@ -1587,6 +1596,7 @@ void RenderResourceManager::setMaterialTexture(MaterialHandle material,
     slot.name    = textureBindingName;
     slot.binding = binding;
     slot.texture = texture;
+    slot.samplerFlags = samplerFlags;
     mat.textures.push_back(slot);
 }
 

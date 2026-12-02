@@ -773,6 +773,65 @@ TEST_CASE(imported_pbr_uses_embedded_skin_shader_until_a_project_supplies_one)
     std::filesystem::remove(root, ignored);
 }
 
+TEST_CASE(material_sampler_overrides_keep_the_shared_texture_and_legacy_defaults)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for GPU material binding checks");
+    CHECK(ayt::resource::initializeLoaders());
+    const auto shaderPath = tempPath("bridge_material_samplers.phoskia");
+    const auto texturePath = tempPath("bridge_material_samplers.txr");
+    CHECK(writeTextFile(shaderPath, kBridgeMaterialShader));
+    ayt::resource::Texture image;
+    image.createCheckerboard(8, 8, 4);
+    std::vector<ayt::resource::UInt8> binary;
+    CHECK(image.saveToBinary(binary));
+    CHECK(writeBinaryFile(texturePath, binary));
+
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    CHECK(adapter.initialize(init));
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    RenderResourceManager resources(adapter, pool);
+
+    const auto bind = [&](const char* name, const float* sampler) {
+        ayt::resource::Material material;
+        material.initialise(name, shaderPath);
+        material.setTexture("albedoMap", texturePath.c_str());
+        if (sampler) material.setFloat4("__ayTexture.albedoMap.sampler", sampler);
+        return bindMaterialFromResource(resources, material, shaderPath);
+    };
+    const float point[4] = {33071, 33648, 9984, 0};
+    const float magnify[4] = {10497, 10497, 0, 9728};
+    const auto first = bind("Point minification", point);
+    const auto second = bind("Point magnification", magnify);
+    const auto legacy = bind("Legacy", nullptr);
+    CHECK(first.isValid() && second.isValid() && legacy.isValid());
+    if (first.isValid() && second.isValid() && legacy.isValid()) {
+        const auto& a = resources.materials().at(first.id).textures;
+        const auto& b = resources.materials().at(second.id).textures;
+        const auto& c = resources.materials().at(legacy.id).textures;
+        CHECK(a.size() == 1 && b.size() == 1 && c.size() == 1);
+        if (a.size() == 1 && b.size() == 1 && c.size() == 1) {
+            CHECK(a[0].texture.id == b[0].texture.id && a[0].texture.id == c[0].texture.id);
+            CHECK(a[0].samplerFlags == (BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_MIRROR
+                                      | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MIP_POINT));
+            CHECK(b[0].samplerFlags == BGFX_SAMPLER_MAG_POINT);
+            CHECK(c[0].samplerFlags == ayt::shader::DefaultTextureSamplerFlags);
+        }
+    }
+    resources.shutdown();
+    pool.shutdown();
+    adapter.shutdown();
+    removeFile(shaderPath);
+    removeFile(texturePath);
+}
+
 TEST_CASE(shared_material_program_survives_destroy_reload_and_final_owner_reclaims_it)
 {
     using namespace ayt::render;

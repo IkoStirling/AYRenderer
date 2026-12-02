@@ -423,7 +423,7 @@ uint32_t ShadowCaster::drawCasters(
                     drawProgram.setTexture(
                         drawProgram.getTextureStage(binding),
                         binding,
-                        toShaderTexture(textureIt->second.handle));
+                        toShaderTexture(textureIt->second.handle), slot.samplerFlags);
                     if (isOpacity) opacityBound = true;
                     else {
                         albedoBound = true;

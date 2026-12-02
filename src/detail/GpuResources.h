@@ -129,6 +129,7 @@ struct GpuMaterial {
         std::string          name;
         ayt::shader::BindingId binding = ayt::shader::InvalidBinding;
         TextureHandle        texture{};
+        uint32_t             samplerFlags = ayt::shader::DefaultTextureSamplerFlags;
     };
     std::vector<TextureSlot> textures;
 

@@ -290,7 +290,7 @@ bool bindCutoutTextures(ayt::shader::ShaderResource& program,
             continue;
         }
         program.setTexture(program.getTextureStage(target), target,
-                           toShaderTexture(textureIt->second.handle));
+                           toShaderTexture(textureIt->second.handle), slot.samplerFlags);
         albedoBound |= target == albedoBinding;
         opacityBound |= target == opacityBinding;
     }

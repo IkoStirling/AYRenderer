@@ -166,7 +166,7 @@ uint32_t Forward2DOpaquePass::execute(PassExecContext& ctx)
             }
             const uint8_t stage = material.shader.getTextureStage(binding);
             material.shader.setTexture(stage, binding,
-                                       toShaderTexture(texIt->second.handle));
+                                       toShaderTexture(texIt->second.handle), slot.samplerFlags);
             if (slot.name == "albedoMap") {
                 const shader::BindingId texelBinding =
                     material.shader.getUniformBinding("albedoTexel");

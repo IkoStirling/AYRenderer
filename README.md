@@ -1249,3 +1249,17 @@ CloudSettings.light默认沿用场景首个方向光；overrideScene=true可提�
 方向归一化，退化回落向下；radiance有限并限制0..10000。无需新增uniform或FrameGraph资源。
 Stratus混合密度的底部由多场浅起伏组成，减弱重复圆碗轮廓；积云/层积形态公式保持。
 CPU覆盖光源边界；实机CloudRenderTest比较地面暗光、独立入射、零入射、关闭覆盖四态。
+
+### Imported material sampler overrides
+
+The renderer uses each glTF material texture binding's authored S/T wrap mode,
+independent point/linear minification and magnification, and point/linear mip
+selection. Bindings that share an image reuse its texture allocation. The
+forward, deferred, transparent, alpha-tested shadow and motion vector passes
+use the same override. Older materials without the binding metadata keep the
+texture's default sampler.
+
+bgfx sampler flags cannot force level zero when a shared texture contains
+multiple mip levels. A glTF min filter of NEAREST or LINEAR keeps its base
+minification mode but may sample the mip chain when one is present. On a
+single-level texture those modes produce their authored sampling.

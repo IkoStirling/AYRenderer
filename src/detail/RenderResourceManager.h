@@ -115,6 +115,8 @@ public:
                             const ayt::math::Float4x4& matrix);
     void setMaterialTexture(MaterialHandle material, const char* textureBindingName,
                             TextureHandle texture);
+    void setMaterialTexture(MaterialHandle material, const char* textureBindingName,
+                            TextureHandle texture, uint32_t samplerFlags);
     void setMaterialSurfaceProperties(MaterialHandle material, int alphaMode,
                                       float alphaCutoff, bool doubleSided);
     void setMaterialPremultipliedAlpha(MaterialHandle material, bool premultiplied);

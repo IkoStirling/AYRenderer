@@ -98,7 +98,7 @@ void ForwardOpaquePass::flushMaterial(GpuMaterial& material,
             continue;
         }
         const uint8_t stage = material.shader.getTextureStage(binding);
-        material.shader.setTexture(stage, binding, toShaderTexture(texIt->second.handle));
+        material.shader.setTexture(stage, binding, toShaderTexture(texIt->second.handle), slot.samplerFlags);
         baseColorTextureBound = baseColorTextureBound || slot.name == "baseColorTexture";
         opacityTextureBound = opacityTextureBound || slot.name == "opacityTexture";
         albedoMapBound = albedoMapBound || slot.name == "albedoMap";

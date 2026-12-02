@@ -877,7 +877,7 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
             }
             const uint8_t stage = drawProgram.getTextureStage(binding);
             drawProgram.setTexture(stage, binding,
-                                   toShaderTexture(texIt->second.handle));
+                                   toShaderTexture(texIt->second.handle), slot.samplerFlags);
             if (worldLit2D && binding == drawProgram.getTextureBinding("albedoMap"))
                 upload2DAtlasTexelSize(drawProgram, texIt->second.width, texIt->second.height);
             if (slot.name == "opacityTexture") {
