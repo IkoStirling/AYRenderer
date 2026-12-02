@@ -98,6 +98,8 @@ public:
     }
     /// Host-owned split-screen/output recipes. Empty restores the legacy main pipeline.
     /// Nonempty recipes use independent Forward view chains; invalid recipes leave state unchanged.
+    /// Validate backbuffer views against the current client size. A client
+    /// shrink skips existing views outside the backbuffer until they fit again.
     bool setCameraViewports(std::vector<CameraViewportDesc> viewports);
     const std::vector<CameraViewportDesc>& cameraViewports() const noexcept { return _cameraViewports; }
     /// Current scene extraction viewport; providers/builders use it to resolve camera components.

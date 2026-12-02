@@ -93,6 +93,13 @@ struct SceneCameraProviders {
 std::unordered_map<RendererSubSystem*, SceneCameraProviders> g_sceneCameras;
 uint64_t g_nextCameraProviderId = 1;
 
+bool viewportFitsBackbuffer(const CameraViewportDesc& view,
+                            uint32_t width, uint32_t height)
+{
+    return view.output.id || (uint32_t(view.x) + view.width <= width
+                          && uint32_t(view.y) + view.height <= height);
+}
+
 bool validSceneCamera(const SceneCamera3D& camera)
 {
     if (!camera.identity || !std::isfinite(camera.position.x)
@@ -515,6 +522,9 @@ void RendererSubSystem::setClientSize(uint32_t width, uint32_t height)
 
 {
 
+    if (_width != width || _height != height) {
+        _scenePacketValid.store(false, std::memory_order_release);
+    }
     _width  = width;
 
     _height = height;
@@ -870,7 +880,7 @@ bool RendererSubSystem::setCameraViewports(std::vector<CameraViewportDesc> viewp
     for (size_t i = 0; i < viewports.size(); ++i) {
         const auto& view = viewports[i];
         if (view.id < 0 || !view.width || !view.height) return false;
-        if (!view.output.id && (uint32_t(view.x) + view.width > _width || uint32_t(view.y) + view.height > _height)) return false;
+        if (!viewportFitsBackbuffer(view, _width, _height)) return false;
         if (view.output.id && (view.x || view.y || !_renderer.cameraOutputMatches(view.output,view.width,view.height))) return false;
         for (size_t previous = 0; previous < i; ++previous)
             if (viewports[previous].id == view.id || (view.output.id && viewports[previous].output.id == view.output.id)) return false;
@@ -893,6 +903,7 @@ void RendererSubSystem::buildCameraViewPackets() {
     packets.reserve(_cameraViewports.size());
     try {
         for (const auto& viewport : _cameraViewports) {
+            if (!viewportFitsBackbuffer(viewport, _width, _height)) continue;
             _activeViewportId = viewport.id;
             _viewportX = viewport.x; _viewportY = viewport.y; _viewportW = viewport.width; _viewportH = viewport.height;
             syncMainCamera();
@@ -959,7 +970,7 @@ void RendererSubSystem::renderScenePass()
             view.width = packet.viewport.width; view.height = packet.viewport.height; view.output = packet.viewport.output;
             views.push_back(view);
         }
-        const bool submitted = _renderer.renderViews(views);
+        const bool submitted = views.empty() || _renderer.renderViews(views);
         _scenePacketValid.store(false,std::memory_order_release);
         if (!submitted) throw std::runtime_error("Camera viewport batch has an invalid output or unsupported Forward draw domain");
         return;
@@ -1017,7 +1028,8 @@ void RendererSubSystem::onWindowResize(const ayt::event::WindowResizeEvent& e)
         // is already at the right size.
         return;
     }
-    _renderer.resize(e.width, e.height);
+    if (e.width <= 0 || e.height <= 0) return;
+    setClientSize(static_cast<uint32_t>(e.width), static_cast<uint32_t>(e.height));
     std::fprintf(stderr, "[RendererSubSystem] WindowResize -> %ux%u\n",
                  static_cast<unsigned>(e.width), static_cast<unsigned>(e.height));
 }
