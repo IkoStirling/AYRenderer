@@ -1,6 +1,6 @@
 #pragma once
 namespace ayt::render {
-inline constexpr char kCloudCacheKey[]="cloud_hybrid_structure_v7";
+inline constexpr char kCloudCacheKey[]="cloud_hybrid_structure_v8";
 inline constexpr char kCloudPhoskiaSource[]=R"PHOSKIA(
 // Convert periodic 3D coordinates into two atlas slices, with wrapped texel borders.
 fn cloudFraction(v:float):float {return v-floor(v)}
@@ -29,7 +29,7 @@ fn cloudWisps(p:vec2,seed:float):float {
 }
 material Clouds {
  texture2d sceneColor
- texture2d worldPosition
+ texture2d sceneDepth
  texture2d geometryCoverage
  texture2d shapeNoise
  texture2d detailNoise
@@ -68,7 +68,6 @@ material Clouds {
   in vUv:texcoord
   let uv=vec2(vUv.x,1.0-vUv.y)
   let raw=sample(sceneColor,uv)
-  let wp=sample(worldPosition,uv)
   let covered=sample(geometryCoverage,uv).a
   let farH=cloudFar0+(cloudFarX-cloudFar0)*uv.x+(cloudFarY-cloudFar0)*uv.y
   let nearH=cloudNear0+(cloudNearX-cloudNear0)*uv.x+(cloudNearY-cloudNear0)*uv.y
@@ -81,7 +80,12 @@ material Clouds {
    background=mix(raw.rgb,cloudHorizon.rgb,horizon)
   }
   let limit=cloudQuality.z
-  if(covered>0.5){limit=min(limit,length(wp.xyz-origin))}
+  if(covered>0.5){
+   // Reconstruct the surface in the same camera-relative coordinates as the ray.
+   let depth=sample(sceneDepth,uv).r
+   let surfaceH=nearH+(farH-nearH)*depth
+   limit=min(limit,length(surfaceH.xyz/surfaceH.w-nearRelative))
+  }
   let begin=0.0
   let end=limit
   if(abs(direction.y)>0.00001){

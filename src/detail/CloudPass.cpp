@@ -61,7 +61,7 @@ uint32_t CloudPass::execute(PassExecContext& ctx){
  v("cloudLightColor",positive(light.color.x)*positive(light.intensity),positive(light.color.y)*positive(light.intensity),positive(light.color.z)*positive(light.intensity),0);
  v("cloudAmbient",s.ambientColor.x,s.ambientColor.y,s.ambientColor.z,bgfx::getCaps()->homogeneousDepth?-1.f:0.f);
  v("cloudQuality",float(s.quality.steps),float(s.quality.lightSteps),s.quality.maxDistance,float(s.quality.debugView));
- tex("sceneColor",input);tex("worldPosition",gb.worldPosition);tex("geometryCoverage",gb.material);tex("shapeNoise",shape);tex("detailNoise",detail);tex("weatherMap",weather);if(!bound){rateLimitedEarlyReturn("Clouds","missing shader binding");return 0;}
+ tex("sceneColor",input);tex("sceneDepth",gb.depth);tex("geometryCoverage",gb.material);tex("shapeNoise",shape);tex("detailNoise",detail);tex("weatherMap",weather);if(!bound){rateLimitedEarlyReturn("Clouds","missing shader binding");return 0;}
  configureFullscreenPassView(a,kViewId,target,0,0,ctx.viewportWidth,ctx.viewportHeight);_geometry.bind(a);a.setStateDepthTestAlways();shader::DrawCallContext draw;draw.viewId=kViewId;draw.state=0;_program.submit(draw);
  ctx.frameGraph->markProduced(FgResourceId::CloudColor);ctx.resourceBlackboard->publishProduced(BlackboardResourceId::CloudColor,BlackboardResourceLifetime::Transient,target,output,ctx.viewportWidth,ctx.viewportHeight,0);return 1;
 }
