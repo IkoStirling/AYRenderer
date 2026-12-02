@@ -114,6 +114,7 @@ enum class UiItemKind : uint8_t {
     Sdf,
     Mesh,
     PathFill,
+    PathStroke,
     PathClipPush,
     PathClipPop
 };
@@ -202,6 +203,7 @@ bool drawBoundsOverlap(const UiItem& a, const UiItem& b)
 bool isOrderingBarrier(const UiItem& item)
 {
     return item.kind == UiItemKind::PathFill
+        || item.kind == UiItemKind::PathStroke
         || item.kind == UiItemKind::PathClipPush
         || item.kind == UiItemKind::PathClipPop;
 }
@@ -2420,6 +2422,10 @@ void UIRenderBackend::drawPath(PathHandle path, PathFillMode mode)
         ayt::math::FVector4 color = it->second.strokeColor;
         color.w *= _frame->opacityStack.back();
         item.abgr[0] = toAbgr(color);
+        if ((item.abgr[0] >> 24u) != 255u || _frame->currentBlend != ayt::ui::BlendMode::Normal) {
+            item.kind = UiItemKind::PathStroke;
+            _frame->hasOrderingBarriers = true;
+        }
         _frame->items.push_back(std::move(item));
     }
 }
@@ -3385,9 +3391,10 @@ void UIRenderBackend::flushColoredRects()
     };
 
     const auto submitStencilMesh = [&](const UiTriangleMesh& mesh,
-                                       uint8_t reference, uint32_t passOp) {
+                                       uint8_t reference, uint32_t passOp,
+                                       uint64_t state = 0, uint32_t color = 0xffffffffu) {
         if (mesh.indices.empty() || mesh.positions.empty()) return;
-        buildMeshVertices(mesh, 0xffffffffu);
+        buildMeshVertices(mesh, color);
         const uint32_t stencil = BGFX_STENCIL_TEST_EQUAL
             | BGFX_STENCIL_FUNC_REF(reference)
             | BGFX_STENCIL_FUNC_RMASK(0xff)
@@ -3397,8 +3404,8 @@ void UIRenderBackend::flushColoredRects()
         bgfx::setStencil(stencil, stencil);
         // A zero render state disables color/depth writes. ShaderResource's
         // state==0 path preserves the state we explicitly install here.
-        _adapter->setState(0);
-        _gpu->submitColoredQuads(frame.activeViewId, *_adapter, 0,
+        if (state == 0) _adapter->setState(0);
+        _gpu->submitColoredQuads(frame.activeViewId, *_adapter, state,
                                  frame.scratchVertices.data(),
                                  static_cast<uint32_t>(frame.scratchVertices.size()),
                                  sizeof(UiVertex), frame.scratchIndices.data(),
@@ -3568,6 +3575,18 @@ void UIRenderBackend::flushColoredRects()
                            static_cast<uint8_t>(it.stencilDepth + 1u));
                 popPathStencil(*it.path,
                                static_cast<uint8_t>(it.stencilDepth + 1u));
+            }
+            ++i;
+            continue;
+        }
+        if (it.kind == UiItemKind::PathStroke) {
+            if (it.mesh != nullptr) {
+                // Only the first triangle covering a sample contributes color.
+                // Restore the clip depth over the same footprint before the next item.
+                submitStencilMesh(*it.mesh, it.stencilDepth, BGFX_STENCIL_OP_PASS_Z_INCRSAT,
+                                  it.state, it.abgr[0]);
+                submitStencilMesh(*it.mesh, static_cast<uint8_t>(it.stencilDepth + 1u),
+                                  BGFX_STENCIL_OP_PASS_Z_DECRSAT);
             }
             ++i;
             continue;

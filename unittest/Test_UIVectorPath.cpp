@@ -56,6 +56,31 @@ void drawSegmentedBarrierFrame(UIRenderBackend& ui) {
 
 TEST_SUITE(AYRenderer_UIVectorPath)
 
+TEST_CASE(translucent_stroke_is_an_ordered_stencil_operation)
+{
+    VectorPathHarness harness;
+    const bool initialized = harness.init();
+    CHECK(initialized);
+    if (!initialized) return;
+    auto& ui = harness.ui;
+    const auto path = ui.createPath();
+    const FVector2 points[] = {{10, 30}, {45, 30}, {45, 60}};
+    ui.addPathContour(path, points, 3, false);
+    ui.setPathStrokeWidth(path, 16);
+    ui.setPathStrokeStyle(path, PathStrokeCap::Round, PathStrokeJoin::Round);
+    ui.beginFrame();
+    ui.setPathStrokeColor(path, {1, 0, 0, 1});
+    ui.drawPath(path, PathFillMode::Stroke);
+    CHECK_FALSE(ui.hasPathOrderingBarrierForDebug());
+    ui.setPathStrokeColor(path, {1, 0, 0, .5f});
+    ui.drawPath(path, PathFillMode::Stroke);
+    CHECK(ui.hasPathOrderingBarrierForDebug());
+    CHECK(ui.getPendingUiItemCountForDebug() == 2);
+    ui.endFrame();
+    CHECK(ui.getDrawCallCount() == 3);
+    ui.releasePath(path);
+}
+
 TEST_CASE(vector_path_concave_fill_and_closed_stroke_tessellate) {
     UIRenderBackend backend;
     const auto path = backend.createPath();

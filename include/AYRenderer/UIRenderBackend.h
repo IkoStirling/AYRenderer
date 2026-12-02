@@ -302,6 +302,7 @@ public:
     void setPathStrokeStyle(PathHandle path, PathStrokeCap cap,
                             PathStrokeJoin join,
                             float miterLimit = 4.0f) override;
+    /// Composites translucent stroke coverage once per sample, including overlapping joins.
     void drawPath(PathHandle path,
                   PathFillMode mode = PathFillMode::Fill) override;
     void pushPathClip(PathHandle path) override;
