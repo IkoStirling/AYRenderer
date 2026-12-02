@@ -90,6 +90,8 @@ $input v_color0, v_texcoord0
 
 SAMPLER2D(s_texColor, 0);
 
+uniform vec4 u_sourceBlend;
+
 
 
 void main()
@@ -98,7 +100,11 @@ void main()
 
     vec4 tex = texture2D(s_texColor, v_texcoord0);
 
-    gl_FragColor = vec4(v_color0.rgb * tex.rgb, v_color0.a * tex.a);
+    float alpha = v_color0.a * tex.a;
+    vec3 color = v_color0.rgb * tex.rgb;
+    if (u_sourceBlend.x > 1.5) color *= alpha;
+    else if (u_sourceBlend.x > 0.5) color = mix(vec3(1.0, 1.0, 1.0), color, alpha);
+    gl_FragColor = vec4(color, alpha);
 
 }
 
@@ -131,6 +137,22 @@ bgfx::VertexLayout uiVertexLayout()
 }
 
 
+
+void uploadSourceBlend(shader::ShaderResource& program, uint64_t state)
+{
+    constexpr uint64_t multiply = BGFX_STATE_BLEND_FUNC_SEPARATE(
+        BGFX_STATE_BLEND_DST_COLOR, BGFX_STATE_BLEND_ZERO,
+        BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+    constexpr uint64_t screen = BGFX_STATE_BLEND_FUNC_SEPARATE(
+        BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_COLOR,
+        BGFX_STATE_BLEND_ONE, BGFX_STATE_BLEND_INV_SRC_ALPHA);
+    const auto binding = program.getUniformBinding("u_sourceBlend");
+    if (binding == shader::InvalidBinding) return;
+    const uint64_t blend = state & BGFX_STATE_BLEND_MASK;
+    const float mode = blend == multiply ? 1.0f : blend == screen ? 2.0f : 0.0f;
+    const float uniform[4] = {mode, 0, 0, 0};
+    program.setUniform(binding, uniform, sizeof(uniform));
+}
 
 void submitMesh(uint8_t viewId, BGFXAdapter& adapter, shader::ShaderResource& shader,
 
@@ -239,6 +261,7 @@ void submitMesh(uint8_t viewId, BGFXAdapter& adapter, shader::ShaderResource& sh
 
         ctx.state  = state;
 
+        uploadSourceBlend(shader, state);
         shader.submit(ctx);
 
 
@@ -263,6 +286,7 @@ void submitMesh(uint8_t viewId, BGFXAdapter& adapter, shader::ShaderResource& sh
 
     ctx.state  = state;
 
+    uploadSourceBlend(shader, state);
     shader.submit(ctx);
 
 }
@@ -322,6 +346,7 @@ uniform vec4 u_stroke;
 uniform vec4 u_strokeWidth;
 uniform vec4 u_shadow;
 uniform vec4 u_shadowOffset;
+uniform vec4 u_sourceBlend;
 
 // SDF of a rounded rect centered at the origin, half-extent b, per-corner
 // radius r (TL TR BR BL). Radius picked by quadrant: p=(-,-)→r.x,
@@ -418,7 +443,11 @@ void main()
 
     // Internal layers are accumulated in premultiplied form. The normal UI
     // render state expects straight color and applies final coverage once.
-    gl_FragColor = vec4(col.rgb / max(col.a, 1e-6), col.a * clipCover);
+    float alpha = col.a * clipCover;
+    vec3 color = col.rgb / max(col.a, 1e-6);
+    if (u_sourceBlend.x > 1.5) color *= alpha;
+    else if (u_sourceBlend.x > 0.5) color = mix(vec3(1.0, 1.0, 1.0), color, alpha);
+    gl_FragColor = vec4(color, alpha);
 }
 )";
 
@@ -673,6 +702,7 @@ void UiGpuContext::submitSdfQuads(uint8_t viewId, BGFXAdapter& adapter, uint64_t
 
         ctx.state  = state;
 
+        uploadSourceBlend(_sdfShader, state);
         _sdfShader.submit(ctx);
 
     } else {
@@ -723,6 +753,7 @@ void UiGpuContext::submitSdfQuads(uint8_t viewId, BGFXAdapter& adapter, uint64_t
 
         ctx.state  = state;
 
+        uploadSourceBlend(_sdfShader, state);
         _sdfShader.submit(ctx);
 
 
