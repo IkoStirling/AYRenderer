@@ -425,6 +425,50 @@ TEST_CASE(physical_flux_intensity_distance_color_and_legacy_compatibility) {
     CHECK(std::abs(performanceLightIntensity(p)*profile.coneSolidAngle(.95f,.8f)-20)<1e-4f);
     PerformanceLighting packet;CHECK(packet.assign({&p,1},{}));p.iesTexture={};CHECK(!packet.assign({&p,1},{}));CHECK(packet.lights.size()==1);
 }
+TEST_CASE(narrow_ies_beam_preserves_lumens_inside_the_spot_cone) {
+    auto profile = std::make_shared<IesProfile>();
+    CHECK(IesProfile::parse("IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 4 1 1 2 0 0 0\n1 1 10\n"
+                            "0 1.5 2 90\n0\n0 100 0 0\n", *profile));
+    auto spot = light(1);
+    spot.light.color = {1, 1, 1};
+    spot.light.intensity = 20;
+    spot.light.coneCosInner = .95f;
+    spot.light.coneCosOuter = .8f;
+    spot.intensityUnit = LightIntensityUnit::Lumen;
+    spot.iesProfile = profile;
+    spot.iesTexture = {42};
+    constexpr double referenceSolidAngle = .00223275;
+    CHECK(std::abs(profile->coneSolidAngle(.95f, .8f) - referenceSolidAngle) < 1e-8);
+    CHECK(std::abs(performanceLightIntensity(spot) - 20.0 / referenceSolidAngle) < .05);
+    CHECK(profile->coneSolidAngle(1.0f, .99995f) > 0);
+    CHECK(profile->coneSolidAngle(1.0f, 1.0f) == 0);
+}
+TEST_CASE(angular_atlas_filters_narrow_measurements_instead_of_losing_them) {
+    IesProfile profile;
+    CHECK(IesProfile::parse("IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 5 1 1 2 0 0 0\n1 1 10\n"
+                            "0 0.2 0.6 0.8 90\n0\n0 0 100 0 0\n", profile));
+    std::vector<uint8_t> atlas;
+    const bool firstBuilt = profile.angularTexture(atlas);
+    CHECK(firstBuilt);
+    if (!firstBuilt) return;
+    const auto redAt = [&](size_t x, size_t y) { return atlas[(y * 257 + x) * 4]; };
+    CHECK(redAt(0, 0) >= 95);
+    CHECK(redAt(0, 1) > 0);
+    CHECK(redAt(0, 2) == 0);
+    CHECK(redAt(0, 0) == redAt(256, 0));
+
+    CHECK(IesProfile::parse("IESNA:LM-63-2002\nTILT=NONE\n1 -1 1 3 5 1 2 0 0 0\n1 1 10\n"
+                            "0 90 180\n0 0.2 0.6 0.8 360\n"
+                            "0 0 0\n0 0 0\n100 100 100\n0 0 0\n0 0 0\n", profile));
+    const bool secondBuilt = profile.angularTexture(atlas);
+    CHECK(secondBuilt);
+    if (!secondBuilt) return;
+    CHECK(redAt(0, 32) > 0);
+    CHECK(redAt(1, 32) > 0);
+    CHECK(redAt(2, 32) == 0);
+    CHECK(redAt(255, 32) == 0);
+    CHECK(redAt(0, 32) == redAt(256, 32));
+}
 TEST_SUITE_END
 
 TEST_SUITE(FixtureOpticsTests)

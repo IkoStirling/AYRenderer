@@ -139,14 +139,21 @@ CPU行来自当前dispatch，GPU值来自已完成backend查询；动态相机/�
 View计时可能包含clear/resolve，0可能表示无有效timer，不能当作精确的当前CPU帧或纯kernel预算。
 实现未增加新的分析器、设备查询或GPU提交；独立非零fixture见[测试维护](docs/testing.md)。
 
-## 同池UI程序与失败初始化（2026-10-22）
+## 同池程序持有与失败初始化（2026-12-02）
 
-UI后端的flat/SDF程序借用ShaderResourcePool缓存，与内置Pass采用同一归属方式。
-关闭一个backend或初始化失败只reset它的token，不全局release共享程序；其他同池backend可继续绘制。
+材质、内置Pass与UI后端flat/SDF程序通过ShaderProgramOwner显式持有ShaderResourcePool中的版本。
+关闭一个backend、销毁材质或初始化失败只归还该消费者的持有；其他同池消费者仍可解析原程序。
 私有white贴图仍释放，索引和全部binding一起清空，重复shutdown及同设备失败重试可用。
-池的正常驱逐/shutdown仍可能使借用token失效；这没有新增引用计数、永久驻留或并发关闭保证。
+被持有版本不参加LRU驱逐；256个活表项全部被持有时新请求返回Capacity，不逐出活Scene。
+原有失败锁存的Pass通过容量revision恢复重试，Shadow opaque/mask分别恢复，Bloom保留已就绪阶段；
+普通编译错误仍保留原reset/rebuild重试边界，SMAA沿用原120帧重试策略。
+ShaderProgramOwner只持有CPU租约，其析构不调用GPU；帧边界、acquire和显式collect由提交owner回收。
+pool shutdown仍撤销全部版本，程序持有不开放跨线程提交或延长设备寿命。
 程序、字体图集和私有贴图的拥有者分别保留，Host仍须先关闭UI再销毁Renderer。
-真实双backend像素与缺SDF包的部分初始化证据见[测试维护](docs/testing.md)。
+内部持久程序获取会覆盖缓存命中与持有提升之间的最后持有者归还：非零借用token失效时，
+仅回收并重新执行一次获取，之后一直持有到写入消费者；编译/容量失败的空token不在此循环重试。
+原有双backend像素与缺SDF包的部分初始化证据见[测试维护](docs/testing.md)；
+本轮所有权、压力、热重载与实际设备验收状态见[工作记录](../../AYDocs/RENDERER-12H-20261202.md)。
 
 ## 管线GPU清理边界（2026-10-22）
 
@@ -316,8 +323,11 @@ Forward 法线改为 inverse-transpose，内置 PBR 的 Mask cutoff 与 Deferred
 可用生成器重建、使用 `AYEditor_MaterialSampleTool` 写网格/场景工程，再在 Editor 中编辑。
 精选与连续过程导出使用 `demo/ExportMaterialShowcase.ps1`。
 Native 展示以共用直射灯为对照，默认关闭阴影、TAA 和环境 cube；不声称完整 IBL 等价。
-材质实例共享编译程序，销毁快照只在没有其他材质使用该程序时才释放池令牌。
+材质实例共享编译程序，各自持有显式程序Owner；销毁快照不依赖单个材质表扫描决定全局释放。
 路径材质重载先准备新 GPU 实例，获取失败时保留原缓存和稳定句柄。
+文件重载失败保留旧版及watch，只在新源revision或Capacity真实恢复后重试。
+`setMaterialMatrix4`按Uniform名字保留独立矩阵，更新同名值并在重载后重绑；
+Forward和Transparent共用这些命名槽，AYMath行主序只在上传边界转为列主序。
 StandardLit 资源桥为省略的旧参数建立实例缺省值：金属0、粗糙度0.5、AO/opacity/normal-Y为1、
 发光为0，保留显式参数；避免稀疏材质继承其他 draw 或预览留下的 program uniform 值。
 
@@ -1025,7 +1035,8 @@ IesProfile::parse只接受LM-63-1995/2002/2019、Type C、TILT=NONE、ballast字
 不支持Type A/B、外部/内嵌TILT或非单位ballast；失败保留旧对象。颜色不由IES指定。
 createIesTexture上传257×129线性RGBA8角度图，CPU灯口与GPU表面/体积共享坐标基；
 8bit峰值归一化会量化极弱旁瓣。Host配对不可变profile与存活atlas，Renderer检查句柄后复制灯包。
-有效立体角以128点余弦空间求积，水平角均值由原始采样分段线性积分；极窄IES尖峰需提高采样质量。
+有效立体角按实测极角区间和光锥边界分段求积，水平角均值由原始采样线性积分。
+角度图按纹素角域求平均，保留窄于采样间距的非零光型。固定分辨率会展宽亚纹素光束，8bit 量化限制其幅值精度。
 
 
 ## 2026-10-19 距离焦平面与棱镜

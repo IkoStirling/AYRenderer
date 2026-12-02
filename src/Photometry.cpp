@@ -2,13 +2,38 @@
 #include <AYRenderer.h>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <locale>
 #include <numbers>
 #include <sstream>
 namespace ayt::render {
 namespace {
 constexpr double pi=std::numbers::pi;
-float smooth(float a,float b,float x){float t=std::clamp((x-a)/(b-a),0.f,1.f);return t*t*(3-2*t);}
+constexpr int iesAtlasWidth = 257;
+constexpr int iesAtlasHeight = 129;
+
+// Integrate the linear profile over the part of a texel's footprint covered by measurements.
+double integrateAngle(const std::vector<float>& angles, const auto& valueAt, double begin, double end) {
+    begin = std::max(begin, double(angles.front()));
+    end = std::min(end, double(angles.back()));
+    if (end <= begin) return 0.0;
+
+    size_t index = size_t(std::upper_bound(angles.begin(), angles.end(), begin) - angles.begin()) - 1;
+    double sum = 0;
+    while (begin < end) {
+        const double from = angles[index];
+        const double to = angles[index + 1];
+        const double stop = std::min(end, to);
+        const double fromValue = valueAt(index);
+        const double toValue = valueAt(index + 1);
+        const double atBegin = std::lerp(fromValue, toValue, (begin - from) / (to - from));
+        const double atStop = std::lerp(fromValue, toValue, (stop - from) / (to - from));
+        sum += (atBegin + atStop) * .5 * (stop - begin);
+        begin = stop;
+        ++index;
+    }
+    return sum;
+}
 }
 float spotSolidAngle(float inner,float outer) noexcept {
     if(!std::isfinite(inner)||!std::isfinite(outer)||outer<0||inner>1||inner<=outer)return 0;
@@ -71,14 +96,40 @@ float IesProfile::sample(float v,float h) const noexcept {
     return std::lerp(std::lerp(at(hi,vi),at(hi,vj),vt),std::lerp(at(hj,vi),at(hj,vj),vt),ht);
 }
 float IesProfile::coneSolidAngle(float inner,float outer) const noexcept {
-    if(!spotSolidAngle(inner,outer)||_peak<=0)return 0;
-    double sum=0;constexpr int n=128;
-    for(int i=0;i<n;++i){const float c=float(double(outer)+(1.0-double(outer))*(i+.5)/n);const float theta=float(std::acos(c)*180/pi);
-        if(theta<_vertical.front()||theta>_vertical.back())continue;
-        auto it=std::upper_bound(_vertical.begin(),_vertical.end(),theta);size_t a=std::min(size_t(it-_vertical.begin()-1),_vertical.size()-1),b=std::min(a+1,_vertical.size()-1);
-        const float mean=a==b?_mean[a]:std::lerp(_mean[a],_mean[b],(theta-_vertical[a])/(_vertical[b]-_vertical[a]));
-        sum+=mean/_peak*smooth(outer,inner,c);}
-    return float(sum*(2*pi)*(1-double(outer))/n);
+    if (!spotSolidAngle(inner, outer) || _peak <= 0) return 0;
+
+    constexpr double degreesToRadians = pi / 180.0;
+    constexpr double nodes[] = {-.932469514203152, -.661209386466265, -.238619186083197,
+                                  .238619186083197,  .661209386466265,  .932469514203152};
+    constexpr double weights[] = {.171324492379170, .360761573048139, .467913934572691,
+                                   .467913934572691, .360761573048139, .171324492379170};
+    const double core = std::acos(double(inner));
+    const double field = std::acos(double(outer));
+    double integral = 0;
+    for (size_t index = 1; index < _vertical.size(); ++index) {
+        const double from = _vertical[index - 1] * degreesToRadians;
+        if (from >= field) break;
+        if (_mean[index - 1] == 0 && _mean[index] == 0) continue;
+        const double to = _vertical[index] * degreesToRadians;
+        const double normalizedFrom = double(_mean[index - 1]) / _peak;
+        const double normalizedTo = double(_mean[index]) / _peak;
+        const auto integrate = [&](double begin, double end, bool feather) {
+            if (end <= begin) return 0.0;
+            const double half = (end - begin) * .5;
+            const double center = begin + half;
+            double sum = 0;
+            for (size_t sample = 0; sample < std::size(nodes); ++sample) {
+                const double angle = center + half * nodes[sample];
+                const double intensity = std::lerp(normalizedFrom, normalizedTo, (angle - from) / (to - from));
+                const double t = feather ? std::clamp((std::cos(angle) - outer) / (double(inner) - outer), 0.0, 1.0) : 1.0;
+                sum += weights[sample] * intensity * t * t * (3.0 - 2.0 * t) * std::sin(angle);
+            }
+            return sum * half;
+        };
+        integral += integrate(from, std::min(to, core), false);
+        integral += integrate(std::max(from, core), std::min(to, field), true);
+    }
+    return float(2.0 * pi * integral);
 }
 bool IesProfile::projection(float angle,uint16_t size,std::vector<uint8_t>& rgba) const {
     if(_peak<=0||!std::isfinite(angle)||angle<=0||angle>=1.56f||size<8||size>1024)return false;
@@ -90,9 +141,61 @@ bool IesProfile::projection(float angle,uint16_t size,std::vector<uint8_t>& rgba
     rgba=std::move(out);return true;
 }
 bool IesProfile::angularTexture(std::vector<uint8_t>& rgba) const {
-    if(_peak<=0)return false;std::vector<uint8_t> out(257*129*4);
-    for(int y=0;y<129;++y)for(int x=0;x<257;++x){const auto q=uint8_t(std::clamp(std::lround(sample(y*180.f/128,x*360.f/256)/_peak*255),0l,255l));const auto k=(y*257+x)*4;out[k]=out[k+1]=out[k+2]=q;out[k+3]=255;}
-    rgba=std::move(out);return true;
+    if (_peak <= 0) return false;
+
+    constexpr double horizontalStep = 360.0 / (iesAtlasWidth - 1);
+    constexpr double verticalStep = 180.0 / (iesAtlasHeight - 1);
+    const size_t verticalCount = _vertical.size();
+    const int symmetryEnd = int(_horizontal.back() / horizontalStep);
+    const int symmetryWidth = symmetryEnd + 1;
+    std::vector<double> horizontalMeans(symmetryWidth * verticalCount);
+    for (int x = 0; x < symmetryWidth; ++x) {
+        const double center = x * horizontalStep;
+        const double begin = std::max(0.0, center - horizontalStep * .5);
+        const double end = std::min(double(_horizontal.back()), center + horizontalStep * .5);
+        for (size_t vertical = 0; vertical < verticalCount; ++vertical) {
+            const auto candelaAt = [&](size_t horizontal) { return _candela[horizontal * verticalCount + vertical]; };
+            double mean = candelaAt(0);
+            if (symmetryEnd == iesAtlasWidth - 1 && x == 0) {
+                const double seamBegin = 360.0 - horizontalStep * .5;
+                mean = (integrateAngle(_horizontal, candelaAt, 0, end) +
+                        integrateAngle(_horizontal, candelaAt, seamBegin, 360.0)) / horizontalStep;
+            } else if (symmetryEnd == iesAtlasWidth - 1 && x == symmetryEnd) {
+                mean = horizontalMeans[vertical];
+            } else if (symmetryEnd > 0) {
+                mean = integrateAngle(_horizontal, candelaAt, begin, end) / (end - begin);
+            }
+            horizontalMeans[x * verticalCount + vertical] = mean;
+        }
+    }
+
+    std::vector<uint8_t> out(iesAtlasWidth * iesAtlasHeight * 4);
+    for (int y = 0; y < iesAtlasHeight; ++y) {
+        const double center = y * verticalStep;
+        const double begin = std::max(0.0, center - verticalStep * .5);
+        const double end = std::min(180.0, center + verticalStep * .5);
+        for (int x = 0; x < iesAtlasWidth; ++x) {
+            int column = x;
+            if (symmetryEnd == 0) column = 0;
+            else if (symmetryEnd < iesAtlasWidth - 1) {
+                column %= symmetryEnd * 2;
+                column = std::min(column, symmetryEnd * 2 - column);
+            }
+            const auto meanAt = [&](size_t vertical) { return horizontalMeans[column * verticalCount + vertical]; };
+            const double normalized = integrateAngle(_vertical, meanAt, begin, end) / ((end - begin) * _peak);
+            // Retain a positive representable value for sub-quantum coverage.
+            const auto q = uint8_t(normalized > 0 ? std::clamp(std::lround(normalized * 255), 1l, 255l) : 0);
+            const size_t k = (size_t(y) * iesAtlasWidth + x) * 4;
+            out[k] = out[k + 1] = out[k + 2] = q;
+            out[k + 3] = 255;
+        }
+    }
+    rgba = std::move(out);
+    return true;
 }
-TextureHandle createIesTexture(Renderer& renderer,const IesProfile& profile){std::vector<uint8_t> data;if(!profile.angularTexture(data))return {};return renderer.createTextureFromRgba8(257,129,data.data());}
+TextureHandle createIesTexture(Renderer& renderer, const IesProfile& profile) {
+    std::vector<uint8_t> data;
+    if (!profile.angularTexture(data)) return {};
+    return renderer.createTextureFromRgba8(iesAtlasWidth, iesAtlasHeight, data.data());
+}
 } // namespace ayt::render

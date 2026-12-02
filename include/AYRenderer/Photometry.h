@@ -20,13 +20,15 @@ public:
     float sample(float verticalDegrees,float horizontalDegrees) const noexcept;
     float peakCandela() const noexcept { return _peak; }
     /// Integral of the peak-normalized IES times the engine's core/field
-    /// smoothstep. Numerical quadrature in cosine space; iris/Gobo are excluded.
+    /// smoothstep. Integrates measured angular intervals split at cone edges.
+    /// Iris and Gobo are excluded.
     float coneSolidAngle(float cosInner,float cosOuter) const noexcept;
     /// Project normalized distribution onto a finite perspective Gobo plane.
     /// Host uploads linear RGBA8 (256 default); use same outer half-angle as
     /// the light and re-bake on zoom. The finite exit is a near-field approximation.
     bool projection(float outerAngle,uint16_t size,std::vector<uint8_t>& rgba) const;
-    /// Fixed257x129 angular atlas with duplicated360deg seam, linear RGBA8.
+    /// Fixed 257x129 angular atlas with a duplicated 360 degree seam and linear
+    /// RGBA8. Each texel averages its angular footprint, preserving narrow profiles.
     bool angularTexture(std::vector<uint8_t>& rgba) const;
 private:
     std::vector<float> _vertical,_horizontal,_candela,_mean;
