@@ -95,7 +95,7 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
 
     bool registered = false;
     for (const wchar_t* path : kCandidates) {
-        if (tryRegisterFont(14, path)) {
+        if (tryRegisterFont(14, {path})) {
             registered = true;
             break;
         }
@@ -109,7 +109,7 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
         for (const wchar_t* family : kPortableDefaults) {
             if (const ayt::font::SystemFontFace* face =
                     ayt::font::matchSystemFont(family, 400, false)) {
-                if (tryRegisterFont(14, face->path.c_str())) {
+                if (tryRegisterFont(14, {face->path, face->faceIndex})) {
                     registered = true;
                     break;
                 }
@@ -132,11 +132,12 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
         const wchar_t* bold;
         const wchar_t* italic;
         const wchar_t* boldItalic;
+        int collectionIndex = 0;
     } kFamilyPaths[] = {
         {L"Microsoft YaHei", L"C:\\Windows\\Fonts\\msyh.ttc",
          L"C:\\Windows\\Fonts\\msyhbd.ttc", nullptr, nullptr},
         {L"Microsoft YaHei UI", L"C:\\Windows\\Fonts\\msyh.ttc",
-         L"C:\\Windows\\Fonts\\msyhbd.ttc", nullptr, nullptr},
+         L"C:\\Windows\\Fonts\\msyhbd.ttc", nullptr, nullptr, 1},
         {L"SimSun", L"C:\\Windows\\Fonts\\simsun.ttc", nullptr, nullptr, nullptr},
         {L"Segoe UI", L"C:\\Windows\\Fonts\\segoeui.ttf",
          L"C:\\Windows\\Fonts\\segoeuib.ttf",
@@ -150,10 +151,10 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
     for (const auto& entry : kFamilyPaths) {
         if (!fileExists(entry.regular)) continue;
         FamilyFaces faces;
-        faces.regular = entry.regular;
-        if (fileExists(entry.bold)) faces.bold = entry.bold;
-        if (fileExists(entry.italic)) faces.italic = entry.italic;
-        if (fileExists(entry.boldItalic)) faces.boldItalic = entry.boldItalic;
+        faces.regular = {entry.regular, entry.collectionIndex};
+        if (fileExists(entry.bold)) faces.bold = {entry.bold, entry.collectionIndex};
+        if (fileExists(entry.italic)) faces.italic = {entry.italic, entry.collectionIndex};
+        if (fileExists(entry.boldItalic)) faces.boldItalic = {entry.boldItalic, entry.collectionIndex};
         _familyFaces[normalizedFamily(entry.family)] = std::move(faces);
     }
 
@@ -162,17 +163,18 @@ bool BgfxFontAtlas::initialize(BGFXAdapter& adapter)
     // beyond the small compatibility list above.
     for (const ayt::font::SystemFontFace& entry : ayt::font::discoverSystemFonts()) {
         FamilyFaces& faces = _familyFaces[normalizedFamily(entry.family)];
+        const FontFace face{entry.path, entry.faceIndex};
         if (entry.italic) {
             if (entry.weight >= 600) {
-                if (faces.boldItalic.empty()) faces.boldItalic = entry.path;
+                if (faces.boldItalic.empty()) faces.boldItalic = face;
             } else if (faces.italic.empty()) {
-                faces.italic = entry.path;
+                faces.italic = face;
             }
         } else if (entry.weight >= 600) {
-            if (faces.bold.empty()) faces.bold = entry.path;
+            if (faces.bold.empty()) faces.bold = face;
         } else if (faces.regular.empty()
                    || std::abs(entry.weight - 400) < 100) {
-            faces.regular = entry.path;
+            faces.regular = face;
         }
     }
 
@@ -201,15 +203,29 @@ void BgfxFontAtlas::shutdown(BGFXAdapter& adapter)
     }
 
     _fontsBySize.clear();
+    _defaultFace = {};
     _familyFaces.clear();
     _fontsByFaceRequest.clear();
     _fallbackFontsBySize.clear();
     _adapter    = nullptr;
 }
 
-bool BgfxFontAtlas::tryRegisterFont(int pixelSize, const wchar_t* path)
+ayt::font::FontHandle BgfxFontAtlas::registerFace(const std::wstring& name,
+                                                 const FontFace& face, int pixelSize)
 {
-    if (!fileExists(path)) {
+    ayt::font::IFontDesc desc;
+    desc.name = name;
+    desc.path = face.path;
+    desc.baseSize = pixelSize;
+    desc.faceIndex = face.faceIndex;
+    desc.preloadLatin = false;
+    desc.preloadDigits = false;
+    return _fontManager->registerFont(desc);
+}
+
+bool BgfxFontAtlas::tryRegisterFont(int pixelSize, const FontFace& face)
+{
+    if (!fileExists(face.path.c_str())) {
         return false;
     }
 
@@ -219,14 +235,16 @@ bool BgfxFontAtlas::tryRegisterFont(int pixelSize, const wchar_t* path)
 #else
     swprintf(name, sizeof(name) / sizeof(name[0]), L"UI_%d", pixelSize);
 #endif
-    const ayt::font::FontHandle handle = _fontManager->registerFont(name, path, pixelSize);
+    const ayt::font::FontHandle handle = registerFace(name, face, pixelSize);
     if (!handle.isValid()) {
         return false;
     }
 
-    _fontsBySize[pixelSize] = handle;
     _fontManager->preloadFont(handle);
-    return _fontManager->getFont(handle) != nullptr;
+    if (!_fontManager->getFont(handle)) return false;
+    _fontsBySize[pixelSize] = handle;
+    if (pixelSize == 14) _defaultFace = face;
+    return true;
 }
 
 ayt::font::IFont* BgfxFontAtlas::registerFontForSize(int pixelSize)
@@ -241,15 +259,7 @@ ayt::font::IFont* BgfxFontAtlas::registerFontForSize(int pixelSize)
         return nullptr;
     }
 
-    std::wstring path;
-    for (const ayt::font::FontInfo& info : _fontManager->getFontInfoList()) {
-        if (info.baseSize == 14) {
-            path = info.path;
-            break;
-        }
-    }
-
-    if (path.empty() || !tryRegisterFont(pixelSize, path.c_str())) {
+    if (_defaultFace.empty() || !tryRegisterFont(pixelSize, _defaultFace)) {
         return _fontManager->getFont(baseIt->second);
     }
 
@@ -295,16 +305,16 @@ ayt::font::IFont* BgfxFontAtlas::acquireFont(const wchar_t* familyName,
     const auto facesIt = _familyFaces.find(normalizedFamily(family));
     if (facesIt == _familyFaces.end()) return acquireFont(pixelSize);
     const FamilyFaces& faces = facesIt->second;
-    const std::wstring* path = &faces.regular;
-    if (bold && italic && !faces.boldItalic.empty()) path = &faces.boldItalic;
-    else if (bold && !faces.bold.empty()) path = &faces.bold;
-    else if (italic && !faces.italic.empty()) path = &faces.italic;
-    if (path->empty()) path = &faces.regular;
+    const FontFace* face = &faces.regular;
+    if (bold && italic && !faces.boldItalic.empty()) face = &faces.boldItalic;
+    else if (bold && !faces.bold.empty()) face = &faces.bold;
+    else if (italic && !faces.italic.empty()) face = &faces.italic;
+    if (face->empty()) return acquireFont(pixelSize);
 
     const int requestedWeight = std::clamp(fontWeight, 100, 900);
     const std::wstring requestKey = normalizedFamily(family) + L"|" + std::to_wstring(pixelSize)
         + L"|" + std::to_wstring(requestedWeight)
-        + L"|" + std::to_wstring(italic ? 1 : 0);
+        + L"|" + std::to_wstring(italic ? 1 : 0) + L"|" + face->key();
     const auto existing = _fontsByFaceRequest.find(requestKey);
     if (existing != _fontsByFaceRequest.end()) {
         return _fontManager->getFont(existing->second);
@@ -318,8 +328,7 @@ ayt::font::IFont* BgfxFontAtlas::acquireFont(const wchar_t* familyName,
     swprintf(name, sizeof(name) / sizeof(name[0]), L"UI_%ls_%d_%d_%d",
              family.c_str(), pixelSize, requestedWeight, italic ? 1 : 0);
 #endif
-    const ayt::font::FontHandle handle =
-        _fontManager->registerFont(name, path->c_str(), pixelSize);
+    const ayt::font::FontHandle handle = registerFace(name, *face, pixelSize);
     if (!handle.isValid() || _fontManager->getFont(handle) == nullptr) {
         return acquireFont(pixelSize);
     }
@@ -426,7 +435,8 @@ void BgfxFontAtlas::ensureFallbackFonts(int pixelSize, ayt::font::IFont* primary
         if (handles.size() >= 32u) break;
         const std::wstring familyKey = normalizedFamily(face->family);
         if (!families.insert(familyKey).second) continue;
-        const std::wstring key = L"fallback|" + familyKey + L"|" + std::to_wstring(pixelSize);
+        const FontFace source{face->path, face->faceIndex};
+        const std::wstring key = L"fallback|" + source.key() + L"|" + std::to_wstring(pixelSize);
         ayt::font::FontHandle handle;
         const auto existing = _fontsByFaceRequest.find(key);
         if (existing != _fontsByFaceRequest.end()) {
@@ -434,7 +444,7 @@ void BgfxFontAtlas::ensureFallbackFonts(int pixelSize, ayt::font::IFont* primary
         } else {
             const std::wstring name = L"UI_Fallback_" + std::to_wstring(pixelSize)
                 + L"_" + std::to_wstring(handles.size());
-            handle = _fontManager->registerFont(name.c_str(), face->path.c_str(), pixelSize);
+            handle = registerFace(name, source, pixelSize);
             if (handle.isValid()) _fontsByFaceRequest[key] = handle;
         }
         if (handle.isValid() && handle != primary->getHandle()) handles.push_back(handle);

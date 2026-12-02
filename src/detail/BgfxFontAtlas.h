@@ -76,17 +76,26 @@ public:
     void syncAtlasToGpu(ayt::font::IFont* font);
 
 private:
+    struct FontFace {
+        std::wstring path;
+        int faceIndex = 0;
+
+        bool empty() const { return path.empty(); }
+        std::wstring key() const { return path + L":" + std::to_wstring(faceIndex); }
+    };
+
     ayt::font::IFont* registerFontForSize(int pixelSize);
-    bool              tryRegisterFont(int pixelSize, const wchar_t* path);
+    bool tryRegisterFont(int pixelSize, const FontFace& face);
+    ayt::font::FontHandle registerFace(const std::wstring& name, const FontFace& face, int pixelSize);
     ayt::font::IAYShaper* acquireShaper(ayt::font::IFont* font);
     uint16_t ensureGpuAtlas(ayt::font::IFont* font);
     void ensureFallbackFonts(int pixelSize, ayt::font::IFont* primary);
 
     struct FamilyFaces {
-        std::wstring regular;
-        std::wstring bold;
-        std::wstring italic;
-        std::wstring boldItalic;
+        FontFace regular;
+        FontFace bold;
+        FontFace italic;
+        FontFace boldItalic;
     };
 
     struct FontGpuAtlas {
@@ -98,8 +107,8 @@ private:
 
     std::unique_ptr<ayt::font::IFontManager> _fontManager;
     std::unordered_map<int, ayt::font::FontHandle> _fontsBySize;
-    // family name → font file path (seeded in initialize from the default
-    // candidates; empty = family not installed → default-face fallback).
+    FontFace _defaultFace;
+    // Family and style resolve to an individual font file face.
     std::unordered_map<std::wstring, FamilyFaces> _familyFaces;
     std::unordered_map<std::wstring, ayt::font::FontHandle> _fontsByFaceRequest;
     std::unordered_map<int, std::unique_ptr<ayt::font::IAYShaper>> _shapersByFontId;

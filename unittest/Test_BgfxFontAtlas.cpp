@@ -4,6 +4,8 @@
 #include "AYTest.h"
 #include "AYRenderer/UIRenderBackend.h"
 #include "AYFont/SystemFontDiscovery.h"
+#include "detail/BGFXAdapter.h"
+#include "detail/BgfxFontAtlas.h"
 
 #include <cstdio>
 
@@ -30,6 +32,60 @@ bool systemFontAvailable()
 } // namespace
 
 TEST_SUITE(BgfxFontAtlasTests)
+
+TEST_CASE(font_atlas_uses_the_matched_face_in_a_collection)
+{
+#if defined(_WIN32)
+    if (GetFileAttributesW(L"C:\\Windows\\Fonts\\cambria.ttc") == INVALID_FILE_ATTRIBUTES) {
+        SKIP_TEST("Cambria font collection is unavailable");
+    }
+    using namespace ayt::font;
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    const auto* matched = matchSystemFont(L"Cambria Math", 400, false);
+    CHECK(matched != nullptr);
+    if (!matched) return;
+    CHECK(matched->faceIndex == 1);
+
+    BGFXAdapter adapter;
+    BGFXInitParams params;
+    params.backend = Backend::Noop;
+    const bool initialized = adapter.initialize(params);
+    CHECK(initialized);
+    if (!initialized) return;
+    {
+        BgfxFontAtlas atlas;
+        CHECK(atlas.initialize(adapter));
+        auto* loaded = atlas.acquireFont(L"Cambria Math", 18);
+        CHECK(loaded != nullptr);
+
+        std::unique_ptr<IFontManager> manager(createFontManager());
+        IFontDesc desc;
+        desc.name = L"CollectionFace";
+        desc.path = matched->path;
+        desc.baseSize = 18;
+        desc.faceIndex = matched->faceIndex;
+        auto* reference = manager->getFont(manager->registerFont(desc));
+        desc.name = L"FirstFace";
+        desc.faceIndex = 0;
+        auto* first = manager->getFont(manager->registerFont(desc));
+        CHECK(reference != nullptr);
+        CHECK(first != nullptr);
+        if (loaded && reference && first) {
+            bool sawDifference = false;
+            for (const std::uint32_t codepoint : {0x2211u, 0x222Bu, 0x1D4C1u, 0x1D7D8u}) {
+                const bool expected = reference->hasGlyph(codepoint);
+                CHECK(loaded->hasGlyph(codepoint) == expected);
+                sawDifference = sawDifference || expected != first->hasGlyph(codepoint);
+            }
+            CHECK(sawDifference);
+        }
+    }
+    adapter.shutdown();
+#else
+    SKIP_TEST("Cambria collection fixture is Windows-specific");
+#endif
+}
 
 TEST_CASE(ui_render_backend_draw_text_with_font)
 {
