@@ -709,6 +709,70 @@ TEST_CASE(persisted_toon_and_soft_models_load_with_independent_pbr_defaults)
     removeFile(shaderPath);
 }
 
+TEST_CASE(imported_pbr_uses_embedded_skin_shader_until_a_project_supplies_one)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for the built-in PBR resource bridge");
+
+    const auto root = std::filesystem::path(tempPath("embedded_imported_pbr"));
+    struct RestoreAssetRoots {
+        std::vector<std::string> previous = ayt::resource::assetRoots();
+        ~RestoreAssetRoots() { ayt::resource::setAssetRoots(previous); }
+    } restoreRoots;
+    std::filesystem::create_directories(root);
+    const auto shaderPath = (root / "pbr.phoskia").string();
+    removeFile(shaderPath);
+    ayt::resource::setAssetRoots({root.string()});
+
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    CHECK(adapter.initialize(init));
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    RenderResourceManager resources(adapter, pool);
+
+    ayt::resource::Material source;
+    source.initialise("First import", "pbr.phoskia");
+    source.setColor("baseColor", {.8f, .2f, .1f, 1.f});
+    const auto first = bindMaterialFromResource(resources, source, (root / "first.mat").string());
+    source.initialise("Second import", "shaders/pbr.phoskia");
+    source.setColor("baseColor", {.1f, .2f, .8f, 1.f});
+    const auto second = bindMaterialFromResource(resources, source, (root / "second.mat").string());
+    CHECK(first.isValid());
+    CHECK(second.isValid());
+    CHECK(first.id != second.id);
+    if (first.isValid() && second.isValid()) {
+        const auto& firstGpu = resources.materials().at(first.id);
+        const auto& secondGpu = resources.materials().at(second.id);
+        CHECK(firstGpu.shaderSourcePath.empty());
+        CHECK(secondGpu.shaderSourcePath.empty());
+        CHECK(firstGpu.shader.getUniformBinding("castSkinned") != ayt::shader::InvalidBinding);
+        CHECK(firstGpu.colorOverride.x == .8f);
+        CHECK(secondGpu.colorOverride.x == .1f);
+    }
+
+    CHECK(writeTextFile(shaderPath, kBridgeMaterialShader));
+    const auto custom = bindMaterialFromResource(resources, source, (root / "custom.mat").string());
+    CHECK(custom.isValid());
+    if (custom.isValid()) {
+        const auto& gpu = resources.materials().at(custom.id);
+        CHECK_FALSE(gpu.shaderSourcePath.empty());
+        CHECK(gpu.shader.getUniformBinding("castSkinned") == ayt::shader::InvalidBinding);
+    }
+    removeFile(shaderPath);
+    source.initialise("Missing custom shader", "custom/pbr.phoskia");
+    CHECK_FALSE(bindMaterialFromResource(resources, source, (root / "missing.mat").string()).isValid());
+
+    resources.shutdown();
+    pool.shutdown();
+    adapter.shutdown();
+    std::error_code ignored;
+    std::filesystem::remove(root, ignored);
+}
+
 TEST_CASE(shared_material_program_survives_destroy_reload_and_final_owner_reclaims_it)
 {
     using namespace ayt::render;

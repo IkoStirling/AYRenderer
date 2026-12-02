@@ -8,6 +8,7 @@
 #include "AYResource/AssetPath.h"
 #include "AYResource/MeshMorphContract.h"
 #include "AYResource/MaterialTextureContract.h"
+#include "AYRenderer/PbrShaderSources.h"
 #include "AYRenderer/ShadowShaderSources.h"
 #include "AYResource/assetsImpl/Material.h"
 #include <AYIO/Env.h>
@@ -26,6 +27,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -663,6 +665,14 @@ MaterialHandle bindMaterialFromResource(RenderResourceManager& mgr,
                          static_cast<unsigned long long>(handle.id),
                          materialPath.c_str());
         }
+    }
+    const std::string_view reference(shaderRef);
+    const bool builtInPbrReference = reference == "pbr.phoskia"
+        || reference == "shaders/pbr.phoskia" || reference == "shaders\\pbr.phoskia";
+    if (!handle.isValid() && builtInPbrReference && !ayt::io::File::exists(shaderPath)) {
+        // The shader pool shares the compiled program, while each material
+        // needs its own texture and uniform bindings.
+        handle = mgr.createMaterialFromPhoskia(kPbrPhoskiaSource);
     }
     if (!handle.isValid()) {
         handle = mgr.createMaterialFromFile(shaderPath);

@@ -281,6 +281,10 @@ CPU 所有权、空灯光与旧默认照明测试位于 Contracts / LightingShad
 这修复项目/派生根排在运行时 shader 根前面时，导入材质找不到 shader 的问题。
 RenderAssetBridgeTests 覆盖第二个根和旧 flat 回退；真实导入材质的 D3D11/D3D12 流程另在 Editor 验证。
 
+导入材质引用默认的 `pbr.phoskia` 或 `shaders/pbr.phoskia` 时，Renderer 优先使用
+找到的项目着色器。文件缺失时使用同一内置 PBR 源，保留蒙皮、透明裁切和每份材质
+独立的参数及贴图。独立项目无需复制编辑器缓存中的默认着色器。
+
 ## PBR 材质与可编辑内容（2026-10-20）
 
 不透明 Deferred 材质可选 `MaterialModel::ToonLit`（持久材质参数
