@@ -118,6 +118,7 @@ struct RenderPassFrameStats {
     std::string name;
     uint32_t    drawCalls = 0;
     float       cpuTimeMs = 0.0f;
+    /// View intervals from RenderFrameStats::gpuFrameNumber, or zero when unavailable.
     float       gpuTimeMs = 0.0f;
 };
 

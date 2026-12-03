@@ -174,6 +174,7 @@ void DebugOverlay::updateFrameStats(
 
     for (uint16_t i = 0; i < bgfxStats->numViews; ++i) {
         const bgfx::ViewStats& view = bgfxStats->viewStats[i];
+        if (view.gpuFrameNum != bgfxStats->gpuFrameNum) continue;
         if(view.view>=kPointMarkView&&view.view<=kPointCompactView){
             _stats.pointGpuTimeMs+=ticksToMs(view.gpuTimeBegin,view.gpuTimeEnd,bgfxStats->gpuTimerFreq);continue;
         }

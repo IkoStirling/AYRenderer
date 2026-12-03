@@ -649,7 +649,7 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
                 itemIndex, mesh, limit, instanceData) >= 2) {
                 if (!_instancedProgram.isValid() && !_instancedAcquireFailed.blocked(ctx.pool)) {
                     _instancedProgram = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(
-                        rigidInstancedSource(kGBufferPhoskiaSource), "gbuffer-rigid-instances-v1"); });
+                        rigidInstancedSource(kGBufferPhoskiaSource), "gbuffer-rigid-instances-v2-split-clip"); });
                     if (!_instancedProgram.isValid()) _instancedAcquireFailed.record(ctx.pool); else _instancedAcquireFailed.reset();
                     if (_instancedAcquireFailed.blocked(ctx.pool)) {
                         std::fprintf(stderr, "[GBufferPass] instancing compile failed; using individual draws\n");

@@ -291,7 +291,7 @@ uint32_t ShadowCaster::drawCasters(
             if (limit >= 2 && collectRigidInstances(items, itemIndex, mesh, limit, instanceData) >= 2) {
                 if (!_instancedProgram.isValid() && !_instancedAcquireFailed.blocked(*instancePool)) {
                     _instancedProgram = acquireProgramOwner(*instancePool, [&] { return instancePool->acquire(
-                        rigidInstancedSource(kShadowCasterPhoskiaSource, true), "shadow-rigid-instances-v1"); });
+                        rigidInstancedSource(kShadowCasterPhoskiaSource, true), "shadow-rigid-instances-v2-split-clip"); });
                     if (!_instancedProgram.isValid()) _instancedAcquireFailed.record(*instancePool); else _instancedAcquireFailed.reset();
                     if (_instancedAcquireFailed.blocked(*instancePool)) {
                         std::fprintf(stderr, "[ShadowCaster] instancing compile failed; using individual draws\n");

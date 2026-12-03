@@ -211,6 +211,10 @@ TEST_CASE(large_origin_opaque_grid_matches_batched_and_individual_submission) {
         CHECK(baseMissing == 0);
         CHECK(batchMissing == 0);
         CHECK(colorMismatches == 0);
+        // Also lock silhouettes: a large common origin must not discard
+        // local vertex detail when switching to the rigid instance path.
+        CHECK(batchColored == baseColored);
+        CHECK(imageDifferences == 0);
         std::cout << "[LargeDeferredSceneGpu] backend=" << backend << " origin=" << origin
                   << " items=" << optimized.sceneItems << " culled=" << optimized.frustumCulled
                   << " instanced=" << optimized.instancedObjects << " referenceDraws=" << individual.drawCalls

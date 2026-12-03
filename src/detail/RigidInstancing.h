@@ -80,10 +80,14 @@ inline std::string rigidInstancedSource(const char* source, bool shadow = false)
     }
     if (depth) return {};
     const std::string world = "(((ix.xyz * pos.x) + (iy.xyz * pos.y)) + ((iz.xyz * pos.z) + vec3(ix.w, iy.w, iz.w)))";
-    const std::string clip = "(viewProjectionMatrix * vec4(" + world + ", 1.0))";
+    // Keep worldPos's original association. Only clip calculation separates
+    // local offset from translation; named body locals avoid repeated clip math.
+    const std::string local = "(((ix.xyz * pos.x) + (iy.xyz * pos.y)) + (iz.xyz * pos.z))";
+    const std::string clip = "((viewProjectionMatrix * vec4(ix.w, iy.w, iz.w, 1.0)) + "
+        "(viewProjectionMatrix * vec4(rigidLocal, 0.0)))";
     std::string vertex = "vertex {\n in pos : position\n in ix : instance0\n in iy : instance1\n in iz : instance2\n";
     if (shadow) {
-        vertex += "out clipZw : texcoord = vec2(" + clip + ".z, " + clip + ".w)\n";
+        vertex += "out clipZw : texcoord\n";
     } else {
         vertex += R"(
             in nrm : normal
@@ -97,7 +101,9 @@ inline std::string rigidInstancedSource(const char* source, bool shadow = false)
         )";
         vertex += "out worldPos : position = " + world + "\n";
     }
-    vertex += "return " + clip + "\n}";
+    vertex += "let rigidLocal = " + local + "\nlet rigidClip = " + clip + "\n";
+    if (shadow) vertex += "clipZw = rigidClip.zw\n";
+    vertex += "return rigidClip\n}";
     result.replace(start, end-start, vertex);
     return result;
 }

@@ -3,10 +3,12 @@
 #include "AYRenderer.h"
 #include "AYTest.h"
 #include "detail/DebugOverlay.h"
+#include "detail/GpuPointState.h"
 
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <string>
 
@@ -197,6 +199,7 @@ TEST_CASE(nonzero_gpu_timings_survive_cpu_merge_and_map_to_current_passes)
         views[i].view = ids[i];
         views[i].gpuTimeBegin = 100;
         views[i].gpuTimeEnd = 102; // 2ms at 1000 ticks/sec.
+        views[i].gpuFrameNum = 7;
     }
     bgfx::Stats gpu{};
     gpu.gpuTimerFreq = 1000;
@@ -222,6 +225,44 @@ TEST_CASE(nonzero_gpu_timings_survive_cpu_merge_and_map_to_current_passes)
     CHECK(overlay.stats().gpuFrameTimeMs == 0.0f);
     CHECK(overlay.stats().pointGpuTimeMs==0);CHECK(overlay.stats().pointGpuReadbackTimeMs==0);
     for (const auto& pass : overlay.stats().passes) CHECK(pass.gpuTimeMs == 0.0f);
+}
+
+TEST_CASE(gpu_view_timings_belong_to_the_reported_completed_frame)
+{
+    using namespace ayt::render::detail;
+    ayt::render::detail::DebugOverlay overlay;
+    const std::vector<ayt::render::RenderPassFrameStats> cpu = {
+        {"Shadow", 3u, 1.5f, 0.0f}, {"Volumetric", 2u, 2.5f, 0.0f}
+    };
+    const auto viewSample = [](uint16_t view, uint32_t frame, int64_t duration) {
+        bgfx::ViewStats sample{};
+        sample.view = view;
+        sample.gpuFrameNum = frame;
+        sample.gpuTimeBegin = 100;
+        sample.gpuTimeEnd = 100 + duration;
+        return sample;
+    };
+    std::array views = {
+        viewSample(18, 8, 2), viewSample(25, 7, 30), viewSample(33, 9, 40),
+        viewSample(kPointMarkView, 7, 25), viewSample(kPointCountView, 8, 3),
+        viewSample(kPointReadbackView, 8, 4), viewSample(kPointReadbackView, 9, 20)
+    };
+    bgfx::Stats gpu{};
+    gpu.gpuTimerFreq = 1000;
+    gpu.gpuFrameNum = 8;
+    gpu.gpuTimeBegin = 100;
+    gpu.gpuTimeEnd = 120;
+    gpu.numViews = static_cast<uint16_t>(views.size());
+    gpu.viewStats = views.data();
+    overlay.updateFrameStats(5, 10, cpu, &gpu);
+    const auto& stats = overlay.stats();
+    CHECK(stats.gpuFrameNumber == 8);
+    CHECK(stats.gpuFrameTimeMs == 20.0f);
+    CHECK(stats.passes[0].gpuTimeMs == 2.0f);
+    CHECK(stats.passes[1].gpuTimeMs == 0.0f);
+    CHECK(stats.passes[1].cpuTimeMs == 2.5f);
+    CHECK(stats.pointGpuTimeMs == 3.0f);
+    CHECK(stats.pointGpuReadbackTimeMs == 4.0f);
 }
 
 TEST_CASE(architecture_diagnostics_track_graph_resources_and_peak_targets)

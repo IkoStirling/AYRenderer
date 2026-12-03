@@ -77,6 +77,28 @@ translation/history regression suite. Merely adding the camera back at some
 consumers would create mixed coordinate spaces; merely widening the target does
 not fix float32 matrix cancellation at much larger coordinates.
 
+## Rigid instance clip positions
+
+The stock textured cube initially exposed a separate precision limit after its
+vertex basis was corrected. At X=100000, the scalar and instanced paths agreed
+at all 2304 object centers but differed at 3072 silhouette pixels. The instance
+vertex program added the local offset to the large translation before applying
+the view-projection matrix. The scalar path applied a precombined MVP instead.
+
+The rigid variants apply view-projection to the instance translation and local
+offset separately. The local offset uses homogeneous w=0. The world-position
+varying keeps its existing expression, and each instance still uploads 48 bytes.
+The shadow variant computes the clip position once and shares it between depth
+and position output. The engine package uses the same source for its three
+rigid entries.
+
+Fixed executable `0673FAC3A594AC2301CFD706B2DF406B0DB9EC1AD18C618BAD73BD99FEEF5C21`
+passed 38 assertions on each backend. The 256² result is pixel-identical at
+X=0 and X=100000. The workload has 3328 items, culls 1024, and batches 2304.
+Submission counts remain 3331, 2307, and 12 for the three tested modes.
+Reports are `renderer-scale-froxel-refined-scale-*` before the change and
+`renderer-split-clip-green-scale-*` after it under the F verification root.
+
 ## Logical storage cost
 
 MiB below means bytes / 1,048,576. Counts are uncompressed attachment payloads
