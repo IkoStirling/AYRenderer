@@ -1042,6 +1042,91 @@ TEST_CASE(owned_material_watch_keeps_failed_version_and_accepts_next_source_revi
     removeFile(path);
 }
 
+TEST_CASE(unchanged_file_material_accepts_the_shared_revision_once_and_keeps_watching)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for shared file publication checks");
+
+    struct SourceFiles {
+        std::string edited = tempPath("owned_publication_edited.phoskia");
+        std::string unchanged = tempPath("owned_publication_unchanged.phoskia");
+        ~SourceFiles() { removeFile(edited); removeFile(unchanged); }
+    } files;
+    const bool written = writeTextFile(files.edited, kBridgeMaterialShader)
+        && writeTextFile(files.unchanged, kBridgeMaterialShader);
+    CHECK(written);
+    if (!written) return;
+
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    const bool ready = adapter.initialize(init);
+    CHECK(ready);
+    if (!ready) return;
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    pool.setHotReloadEnabled(true);
+    RenderResourceManager resources(adapter, pool);
+
+    const auto edited = resources.createMaterialFromFile(files.edited);
+    const auto unchanged = resources.createMaterialFromFile(files.unchanged);
+    CHECK(edited.isValid() && unchanged.isValid());
+    if (!edited.isValid() || !unchanged.isValid()) return;
+    const auto original = resources.materials().at(edited.id).shader;
+    CHECK(resources.materials().at(unchanged.id).shader == original);
+    const auto otherProgram = pool.acquire(std::string(kBridgeMaterialShader) + "\n// capacity control");
+    auto otherOwner = pool.retainProgram(otherProgram);
+    CHECK(otherOwner.isValid());
+    if (!otherOwner.isValid()) return;
+
+    const auto observeNext = [&](uint64_t previous) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (std::chrono::steady_clock::now() < until) {
+            pool.pollHotReload();
+            if (pool.programSourceRevision(original) > previous) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return false;
+    };
+
+    const auto initialRevision = pool.programSourceRevision(original);
+    CHECK(writeTextFile(files.edited, "material invalid { fragment { return ; } }"));
+    CHECK(observeNext(initialRevision));
+    CHECK(pool.isProgramStale(original));
+    const auto hitsBefore = pool.cacheStats().binaryHits;
+    resources.refreshMaterialsAfterHotReload();
+    CHECK(resources.materials().at(edited.id).shader == original);
+    CHECK(resources.materials().at(unchanged.id).shader == original);
+    const auto hitsAfter = pool.cacheStats().binaryHits;
+    CHECK(hitsAfter == hitsBefore + 1);
+
+    const auto capacityBefore = pool.programCapacityRevision();
+    otherOwner.reset();
+    pool.collectReleasedPrograms();
+    CHECK(pool.programCapacityRevision() != capacityBefore);
+    for (int frame = 0; frame < 3; ++frame)
+        resources.refreshMaterialsAfterHotReload();
+    CHECK(pool.cacheStats().binaryHits == hitsAfter);
+
+    const auto editedRevision = pool.programSourceRevision(original);
+    CHECK(writeTextFile(files.unchanged, std::string(kBridgeMaterialShader) + "\n// updated B"));
+    CHECK(observeNext(editedRevision));
+    resources.refreshMaterialsAfterHotReload();
+    const auto replacement = resources.materials().at(unchanged.id).shader;
+    CHECK(replacement.isValid());
+    CHECK(replacement != original);
+    CHECK(!pool.isProgramStale(replacement));
+    CHECK(resources.materials().at(edited.id).shader == original);
+    CHECK(original.isValid());
+    resources.shutdown();
+    pool.shutdown();
+    adapter.shutdown();
+}
+
 TEST_CASE(forced_sc_bridge_keeps_material_instances_distinct_while_sharing_the_program)
 {
     using namespace ayt::render;

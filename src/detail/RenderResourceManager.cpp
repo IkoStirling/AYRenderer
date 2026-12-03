@@ -431,6 +431,7 @@ void RenderResourceManager::releaseMaterialShader(GpuMaterial& material)
     // Passes, UI backends and advanced hosts sharing this program.
     _shaderPool.release(material.shader);
     material.lastShaderReloadAttempt = 0;
+    material.lastShaderReloadAttemptSucceeded = false;
     material.shaderReloadFailure.reset();
 }
 
@@ -446,6 +447,7 @@ bool RenderResourceManager::replaceMaterialShader(GpuMaterial& material, shader:
     }
     material.shaderOwner = std::move(owner);
     material.lastShaderReloadAttempt = _shaderPool.programSourceRevision(shader);
+    material.lastShaderReloadAttemptSucceeded = true;
     material.shaderReloadFailure.reset();
     return true;
 }
@@ -1114,10 +1116,12 @@ void RenderResourceManager::refreshMaterialsAfterHotReload()
         if (material.shader.isValid()
             && (!_shaderPool.isProgramStale(material.shader)
                 || (revision == material.lastShaderReloadAttempt
-                    && material.shaderReloadFailure.blocked(_shaderPool)))) {
+                    && (material.lastShaderReloadAttemptSucceeded
+                        || material.shaderReloadFailure.blocked(_shaderPool))))) {
             continue;
         }
         material.lastShaderReloadAttempt = revision;
+        material.lastShaderReloadAttemptSucceeded = false;
 
         std::fprintf(stderr,
                      "[RenderResourceManager] hot-reload refresh '%s'\n",

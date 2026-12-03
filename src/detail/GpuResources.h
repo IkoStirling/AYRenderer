@@ -147,6 +147,7 @@ struct GpuMaterial {
     // pool lease protects its GPU version from another consumer's release/LRU.
     ayt::shader::ShaderProgramOwner shaderOwner;
     uint64_t lastShaderReloadAttempt = 0;
+    bool lastShaderReloadAttemptSucceeded = false;
     ProgramAcquireFailure shaderReloadFailure;
 };
 
