@@ -738,6 +738,7 @@ public:
     /// or a full (32 in-flight captures) queue. Accepted does not imply disk success.
     /// Writes {base}.tga and {base}.png after the asynchronous GPU callback completes;
     /// subsequent endFrame calls drain results, and shutdown performs a final drain.
+    /// Windows may stage the callback at a shorter path before publishing those files.
     bool captureScreenshot(const std::string& filePath);
 
     // RD-07: path-cache introspection for unit tests / diagnostics.

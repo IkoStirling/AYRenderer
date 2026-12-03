@@ -86,6 +86,41 @@ TEST_CASE(delayed_screenshot_callback_never_reuses_stale_or_partial_output)
     CHECK(std::filesystem::exists(screenshotTgaPath(output)));
 }
 
+#if defined(_WIN32)
+TEST_CASE(long_ascii_screenshot_stages_narrow_callback_before_publishing_to_original_path)
+{
+    namespace fs = std::filesystem;
+    using namespace ayt::render::detail;
+    ayt::test::ScratchDirectory scratch("screenshot-long-ascii");
+    const auto directory = fs::absolute(scratch.path()).string();
+    if (directory.size() >= 245) SKIP_TEST("Requires room for a 245-character ASCII output base");
+    if (!std::all_of(directory.begin(), directory.end(),
+                     [](unsigned char character) { return character <= 0x7f; })) SKIP_TEST("Requires an ASCII scratch directory");
+    const auto output = (scratch.path() / std::string(245 - directory.size() - 1, 'a')).string();
+    CHECK(fs::absolute(fs::path(output)).string().size() == 245);
+    ScreenshotCaptureQueue queue;
+    const auto capture = queue.enqueue(output);
+    CHECK(!capture.empty());
+    if (capture.empty()) return;
+
+    const uint8_t pixel[22] = {0,0,2,0,0,0,0,0,0,0,0,0,1,0,1,0,32,40,10,20,30,255};
+    {
+        std::ofstream stream(screenshotTgaPath(capture), std::ios::binary);
+        CHECK(stream.is_open());
+        if (!stream) return;
+        stream.write(reinterpret_cast<const char*>(pixel), sizeof(pixel));
+        CHECK(stream.good());
+    }
+    queue.advance();
+    CHECK(queue.size() == 0);
+    CHECK(fs::exists(screenshotTgaPath(output)));
+    CHECK(!fs::exists(screenshotTgaPath(capture)));
+    const auto image = decodeImageFile(screenshotPngPath(output));
+    CHECK(image.rgba8.size() == 4);
+    if (image.rgba8.size() == 4) CHECK(image.rgba8[0] == 30);
+}
+#endif
+
 TEST_CASE(screenshot_callback_queue_is_bounded_and_shutdown_clears_unfinished_requests)
 {
     using namespace ayt::render::detail;

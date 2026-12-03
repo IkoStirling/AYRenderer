@@ -48,28 +48,41 @@ std::string callbackCaptureBase(const std::string& outputBase, const std::string
         }
         return true;
     };
-    if (!isAscii(outputBase)) {
-        const auto asciiNativeDirectory = [&](const std::filesystem::path& path) {
-            if (path.empty() || isAscii(path.native())) return path;
-            const DWORD size = GetShortPathNameW(path.c_str(), nullptr, 0);
-            if (size == 0) return std::filesystem::path{};
-            std::wstring shortPath(size, L'\0');
-            const DWORD written = GetShortPathNameW(path.c_str(), shortPath.data(), size);
-            if (written == 0 || written >= size) return std::filesystem::path{};
-            shortPath.resize(written);
-            return isAscii(shortPath) ? std::filesystem::path(shortPath) : std::filesystem::path{};
-        };
+    const auto fitsCallback = [&](const std::filesystem::path& base) {
+        if (base.empty() || !isAscii(base.native())) return false;
         std::error_code error;
-        auto directory = asciiNativeDirectory(std::filesystem::temp_directory_path(error));
-        if (directory.empty()) directory = asciiNativeDirectory(std::filesystem::current_path(error));
-        if (!directory.empty()) {
-            // The bgfx default callback opens a narrow file name. The queue
-            // publishes the result to the original UTF-8 path after completion.
-            return (directory / ("aliyat-screenshot" + suffix)).string();
-        }
-    }
-#endif
+        const auto absolute = std::filesystem::absolute(base, error);
+        // bx's narrow file writer appends ".tga" and needs room for the terminator.
+        return !error && absolute.native().size() + 4 < MAX_PATH;
+    };
+    const auto direct = nativePathFromUtf8(outputBase + suffix);
+    if (fitsCallback(direct)) return outputBase + suffix;
+
+    const auto asciiNativeDirectory = [&](const std::filesystem::path& path) {
+        if (path.empty() || isAscii(path.native())) return path;
+        const DWORD size = GetShortPathNameW(path.c_str(), nullptr, 0);
+        if (size == 0) return std::filesystem::path{};
+        std::wstring shortPath(size, L'\0');
+        const DWORD written = GetShortPathNameW(path.c_str(), shortPath.data(), size);
+        if (written == 0 || written >= size) return std::filesystem::path{};
+        shortPath.resize(written);
+        return isAscii(shortPath) ? std::filesystem::path(shortPath) : std::filesystem::path{};
+    };
+    const auto stagedBase = [&](const std::filesystem::path& directory) {
+        if (directory.empty()) return std::string{};
+        const auto asciiDirectory = asciiNativeDirectory(directory);
+        if (asciiDirectory.empty()) return std::string{};
+        const auto base = asciiDirectory / suffix;
+        return fitsCallback(base) ? base.string() : std::string{};
+    };
+    const auto output = nativePathFromUtf8(outputBase);
+    std::error_code error;
+    if (auto base = stagedBase(output.parent_path()); !base.empty()) return base;
+    if (auto base = stagedBase(std::filesystem::temp_directory_path(error)); !base.empty()) return base;
+    return stagedBase(std::filesystem::current_path(error));
+#else
     return outputBase + suffix;
+#endif
 }
 
 } // namespace
@@ -134,6 +147,10 @@ std::string ScreenshotCaptureQueue::enqueue(const std::string& outputBase) {
     static std::atomic<uint64_t> serial{uint64_t(std::chrono::steady_clock::now().time_since_epoch().count())};
     const auto suffix = ".aycapture-" + std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
     auto capture = callbackCaptureBase(outputBase, suffix);
+    if (capture.empty()) {
+        std::fprintf(stderr, "[Renderer] screenshot has no usable callback staging path: %s\n", outputBase.c_str());
+        return {};
+    }
     _pending.push_back({capture,outputBase,_frame});return capture;
 }
 void ScreenshotCaptureQueue::advance(bool finalAttempt) {

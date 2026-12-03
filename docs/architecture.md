@@ -144,6 +144,10 @@ View计时包含对应clear/resolve，0可能是无有效timer。汇总没有新
 | Shader program/uniform、计算资源 | ShaderResourcePool的handle表/实现 | AYShader内部直接建立/销毁bgfx对象 | CPU编译与GPU安装分离；token失效、临时pin、最终析构及owner线程 |
 | 截图 | 请求由Renderer侧队列管理，设备callback写TGA，sidecar生成PNG | Adapter请求设备截图，后续帧推进队列 | 请求/完成关系、回调结束、最终排空；接受请求不等于文件已完成 |
 
+Windows 截图回调通过窄字符文件接口写入暂存 TGA。队列检查 ASCII 暂存路径的完整长度，
+必要时使用同目录的短文件名或可用的临时目录。回调完成后按请求的 UTF-8 路径发布 PNG 与 TGA，
+再清理暂存文件。
+
 Adapter是设备动作封装，不能仅因为函数在Adapter就推断它持有全部对象或提供全局引用计数。
 `RenderResourceManager`、Pass、目标池、UI及Shader所有者仍分别负责何时释放。
 当前标准集成按同一提交owner使用这些入口，互斥锁和owned快照不自动证明可跨线程提交/析构。

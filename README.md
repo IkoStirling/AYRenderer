@@ -720,6 +720,10 @@ renderer.endFrame();
 // renderer.captureScreenshot("capture.png");
 ```
 
+在 Windows 上，截图提交可为较长的路径选择可供设备回调写入的短暂存文件。
+后续 `endFrame` 在回调产物完整后将 PNG 与 TGA 发布到请求路径。详见
+[截图路径回归](docs/testing.md#windows-截图路径)。
+
 公开头文件：`AYRenderer.h`、`AYRenderer/RenderScene.h`、`AYRenderer/RenderTypes.h`、`AYRenderer/RendererSubSystem.h`、`AYRenderer/RendererRuntimeModule.h`。**不含** `<bgfx/bgfx.h>`。
 
 ---
