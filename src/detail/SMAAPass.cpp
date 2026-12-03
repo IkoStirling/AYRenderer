@@ -636,15 +636,15 @@ void SMAAPass::ensurePrograms(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource edge = pool.acquireFromBgfxSc(
+    OwnedProgram edge(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
         kSmaaVertexSc, kSmaaEdgeFragmentSc, kSmaaVaryingSc,
-        kSmaaEdgeCacheKey);
-    ayt::shader::ShaderResource weight = pool.acquireFromBgfxSc(
+        kSmaaEdgeCacheKey); }));
+    OwnedProgram weight(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
         kSmaaVertexSc, kSmaaWeightFragmentSc, kSmaaVaryingSc,
-        kSmaaWeightCacheKey);
-    ayt::shader::ShaderResource neighborhood = pool.acquireFromBgfxSc(
+        kSmaaWeightCacheKey); }));
+    OwnedProgram neighborhood(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
         kSmaaVertexSc, kSmaaNeighborhoodFragmentSc, kSmaaVaryingSc,
-        kSmaaNeighborhoodCacheKey);
+        kSmaaNeighborhoodCacheKey); }));
 
     const auto textureBinding = [](ayt::shader::ShaderResource& program,
                                    const char* name) {

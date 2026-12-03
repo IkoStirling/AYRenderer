@@ -224,19 +224,18 @@ void SSAOPass::ensureProgram(shader::ShaderResourcePool& pool)
     static const char* s_acquiredCacheKey = nullptr;
     if (s_acquiredCacheKey != ayt::render::kSsaoCacheKey) {
         _program.reset();
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         s_acquiredCacheKey = ayt::render::kSsaoCacheKey;
     }
 
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
 
-    ayt::shader::ShaderResource acquired =
-        pool.acquire(ayt::render::kSsaoPhoskiaSource,
-                     ayt::render::kSsaoCacheKey);
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(ayt::render::kSsaoPhoskiaSource,
+                     ayt::render::kSsaoCacheKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[SSAOPass] Phoskia acquire failed; SSAO will skip.\n");
         for (const std::string& error : pool.lastCompileErrors()) {
@@ -245,7 +244,7 @@ void SSAOPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    _program = acquired;
+    _program = std::move(acquired);
     _uSSAORadius = _program.getUniformBinding("ssaoRadius");
     _uSSAOBias = _program.getUniformBinding("ssaoBias");
     _tWorldPosition = _program.getTextureBinding("worldPosition");
@@ -270,7 +269,7 @@ void SSAOPass::destroyResources(BGFXAdapter& adapter)
     _tWorldPosition = ayt::shader::InvalidBinding;
     _tWorldNormal = ayt::shader::InvalidBinding;
     _tGeometryCoverage = ayt::shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
 }
 
 } // namespace ayt::render::detail

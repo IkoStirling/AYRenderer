@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 #include "AYRenderer/RenderScene.h"
 #include "AYShader/ShaderResourcePool.h"
 
@@ -20,6 +23,7 @@ public:
     void destroy(BGFXAdapter& adapter);
     void ensureProgram(ayt::shader::ShaderResourcePool& pool);
     bool isProgramReady() const noexcept;
+    bool isMaskProgramReady() const noexcept;
 
     uint32_t drawCasters(BGFXAdapter& adapter,
                          uint8_t viewId,
@@ -39,21 +43,21 @@ public:
                          InstancingStats* stats = nullptr);
 
 private:
-    ayt::shader::ShaderResource _program;
-    ayt::shader::ShaderResource _instancedProgram;
-    bool _instancedAcquireFailed = false;
+    OwnedProgram _program;
+    OwnedProgram _instancedProgram;
+    ProgramAcquireFailure _instancedAcquireFailed;
     ayt::shader::BindingId      _skeletonBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _castSkinnedBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _solidBinding = ayt::shader::InvalidBinding;
-    ayt::shader::ShaderResource _maskProgram;
+    OwnedProgram _maskProgram;
     ayt::shader::BindingId      _maskSkeletonBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _maskCastSkinnedBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _maskCutoffBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _maskBaseColorBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _maskOpacityBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _maskOpacitySourceBinding = ayt::shader::InvalidBinding;
-    bool                        _acquireFailed = false;
-    bool                        _maskAcquireFailed = false;
+    ProgramAcquireFailure _acquireFailed;
+    ProgramAcquireFailure _maskAcquireFailed;
 };
 
 } // namespace ayt::render::detail

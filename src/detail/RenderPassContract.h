@@ -31,6 +31,8 @@ enum class RenderPassResourceFormat : uint8_t {
     RGBA8,
     RGBA16F,
     D24S8,
+    R32F,
+    RGBA32F,
 };
 
 enum class RenderPassResourceExtent : uint8_t {

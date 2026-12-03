@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "detail/RenderPass.h"
 #include "detail/FullscreenPassGeometry.h"
 #include "AYShader/ShaderResource.h"
@@ -16,7 +18,7 @@ public:
     void destroyResources(BGFXAdapter& adapter) override;
 private:
     FullscreenPassGeometry _geometry;
-    shader::ShaderResource _program;
+    OwnedProgram _program;
     std::array<bgfx::FrameBufferHandle,2> _targets{{BGFX_INVALID_HANDLE,BGFX_INVALID_HANDLE}};
     std::array<std::array<bgfx::TextureHandle,4>,2> _colors{};
     bgfx::TextureHandle _depth=BGFX_INVALID_HANDLE;

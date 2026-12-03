@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/PassExecContext.h"
 #include "detail/RenderPass.h"
@@ -49,9 +51,9 @@ private:
     void ensurePrograms(shader::ShaderResourcePool& pool);
 
     FullscreenPassGeometry _geometry;
-    ayt::shader::ShaderResource _edgeProgram;
-    ayt::shader::ShaderResource _weightProgram;
-    ayt::shader::ShaderResource _neighborhoodProgram;
+    OwnedProgram _edgeProgram;
+    OwnedProgram _weightProgram;
+    OwnedProgram _neighborhoodProgram;
     bgfx::TextureHandle _areaTexture = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle _searchTexture = BGFX_INVALID_HANDLE;
 

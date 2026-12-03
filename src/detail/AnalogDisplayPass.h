@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "AYRenderer/ColorStylizationSettings.h"
 #include "AYShader/ShaderResource.h"
 #include "detail/FullscreenPassGeometry.h"
@@ -20,7 +22,7 @@ public:
 private:
     AnalogDisplaySettings _settings;
     FullscreenPassGeometry _geometry;
-    shader::ShaderResource _program;
+    OwnedProgram _program;
     uint16_t _retryFrames=0;
 };
 } // namespace ayt::render::detail

@@ -332,7 +332,7 @@ TEST_CASE(taa_shader_contract_has_reprojection_neighborhood_clamp_and_motion_fee
     CHECK(source.find("sample(geometryData, surfaceUv)") != std::string::npos);
     CHECK(source.find("sample(worldPosition, surfaceUv)") != std::string::npos);
     CHECK(source.find("let surfaceMotion = centerMotion") != std::string::npos);
-    CHECK(source.find("candidateCode0 > 0.5 && candidateDepth0 < selectedDepth")
+    CHECK(source.find("candidateCode0 > 0.5 && candidateCode0 < 1.999 && candidateDepth0 < selectedDepth")
           != std::string::npos);
     CHECK(source.find("let centerReactive = step(1.999, centerMotion.w)")
           != std::string::npos);
@@ -348,9 +348,9 @@ TEST_CASE(taa_shader_contract_has_reprojection_neighborhood_clamp_and_motion_fee
     CHECK(source.find("h3.w >= 0.0") != std::string::npos);
     CHECK(source.find("reactiveMismatch") != std::string::npos);
     CHECK(std::string(ayt::render::detail::kTaaCacheKeyCStr)
-          == "taa_phoskia_velocity_dilation_reactive_v11");
-    CHECK(source.find("currentHistoryDepth = selectedDepth") != std::string::npos);
-    CHECK(source.find("historyDepthTolerance = taaDepthParams.x + max(motionCode - 1.0, 0.0) * 2.0") != std::string::npos);
+          == "taa_phoskia_rgba16f_complement_footprint_v12");
+    CHECK(source.find("currentHistoryDepth = mix(selectedDepth, 1.0 - selectedDepth, taaDepthParams.z)") != std::string::npos);
+    CHECK(source.find("historyDepthTolerance = taaDepthParams.x + previousFootprintUpper * 2.0") != std::string::npos);
     CHECK(source.find("historyConfidence = clamp(historyWeight, 0.0, 1.0)") != std::string::npos);
     CHECK(source.find("effectiveFeedback = clamp(feedback, 0.0, 0.95) * historyConfidence") != std::string::npos);
 }

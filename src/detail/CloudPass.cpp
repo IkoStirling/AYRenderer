@@ -29,7 +29,7 @@ uint32_t CloudPass::execute(PassExecContext& ctx){
   if(!s.shapeNoise.isValid())shape=_noise;if(!s.detailNoise.isValid())detail=_noise;
  }
  if(!s.weatherMap.isValid()){if(!BGFXAdapter::isValid(_weather)||_weatherSeed!=s.seed){const auto pixels=makeCloudWeather(s.seed);auto next=a.createTexture2D(cloudWeatherSize,cloudWeatherSize,pixels.data());if(!BGFXAdapter::isValid(next))return 0;if(BGFXAdapter::isValid(_weather))a.destroy(_weather);_weather=next;_weatherSeed=s.seed;}weather=_weather;}
- if(!BGFXAdapter::isValid(weather)||!_geometry.ensure(a))return 0;if(!_program.isValid())_program=ctx.pool.acquire(kCloudPhoskiaSource,kCloudCacheKey);if(!_program.isValid())return 0;
+ if(!BGFXAdapter::isValid(weather)||!_geometry.ensure(a))return 0;if(!_program.isValid())_program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kCloudPhoskiaSource,kCloudCacheKey); });if(!_program.isValid())return 0;
  bool bound=true;auto tex=[&](const char* n,bgfx::TextureHandle h){auto b=_program.getTextureBinding(n);bound&=b!=shader::InvalidBinding;if(b!=shader::InvalidBinding)_program.setTexture(_program.getTextureStage(b),b,toShaderTexture(h));};
  auto uniform=[&](const char* n,const void* v,uint32_t bytes){auto b=_program.getUniformBinding(n);bound&=b!=shader::InvalidBinding;if(b!=shader::InvalidBinding)_program.setUniform(b,v,bytes);};
  auto v=[&](const char* n,float x,float y,float z,float w){const float p[]={x,y,z,w};uniform(n,p,16);};

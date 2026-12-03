@@ -2,6 +2,7 @@
 #include "detail/TAAPass.h"
 #include "detail/MotionVectorPass.h"
 #include "detail/GBufferPass.h"
+#include "detail/GBufferLayout.h"
 #include "detail/SkyboxPass.h"
 #include "detail/LightingPass.h"
 #include "detail/PassExecContext.h"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 #include <bx/uint32_t.h>
 
@@ -31,6 +33,15 @@ namespace {
 using namespace ayt::render::detail;
 constexpr uint16_t kSize = 32;
 using Pixel = std::array<float, 4>;
+
+// Author the documented temporal wire format. Depth/visibility/color oracles
+// still come from the independent scene geometry and previous test inputs.
+float fixtureMotionCode(float ndcDepth, float ndcFootprint, bool perspective=false) {
+    if(ndcDepth<0 || ndcDepth>1 || ndcFootprint>=.05f)return 0;
+    const float encoded=perspective?1-ndcDepth:ndcDepth;
+    const float root=std::sqrt(ndcFootprint/std::max(std::abs(encoded),4.f/16777215.f));
+    return 1+std::min(root/(1+root),.9978f);
+}
 
 // Isolated, opt-in real-GPU test. Run only AYRenderer_TAAGpu in a fresh
 // process: the portable suite intentionally keeps bgfx Noop alive.
@@ -47,6 +58,14 @@ struct TaaGpuFixture {
     bgfx::TextureHandle readback = BGFX_INVALID_HANDLE;
     bool productionPrecision = false;
     uint16_t extent = kSize;
+    // Pending GPU reads keep their storage through explicit adapter.shutdown.
+    // Successful reads copy out; a timeout latches and unwinds the test before
+    // any storage can be resized or reused by another read.
+    std::vector<Pixel> readbackPixels;
+    std::vector<uint16_t> readbackHalves;
+    std::vector<uint8_t> readbackBytes;
+    std::vector<std::vector<uint16_t>> residentReadbackHalves;
+    bool readbackFailed = false;
 
     ~TaaGpuFixture() {
         if (adapter.isInitialized()) {
@@ -176,7 +195,9 @@ struct TaaGpuFixture {
     }
 
     void submitResolve(TaaJitter jitter, const std::array<bgfx::TextureHandle,6>& bindings,
-                       bool historyValid, float debugMode, bgfx::FrameBufferHandle output) {
+                       bool historyValid, float debugMode, bgfx::FrameBufferHandle output,
+                       const ayt::math::Float4x4& viewProjection=ayt::math::Float4x4::identity(),
+                       bool perspectiveDepth=false) {
         const std::array<const char*, 6> names = {
             "currentColor", "historyColor", "worldPosition", "geometryData", "motionVectors", "sceneDepth"};
         configureFullscreenPassView(adapter, 0, output, 0, 0, extent, extent);
@@ -186,30 +207,63 @@ struct TaaGpuFixture {
         const float metrics[4] = {1.0f / extent, 1.0f / extent, float(extent), float(extent)};
         const float params[4] = {0.92f, 0.65f, 0.025f, historyValid ? 1.0f : 0.0f};
         const float offset[4] = {jitter.x / extent, jitter.y / extent, 1, 1};
-        const float depth[4] = {TAAPass::kHistoryDepthTolerance, debugMode, 0, 0};
-        const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        const float depth[4] = {TAAPass::kHistoryDepthTolerance, debugMode,
+            perspectiveDepth?1.f:0.f,TAAPass::kHistoryDepthRelativeTolerance};
+        float currentVp[16];toBgfxColumnMajor(viewProjection,currentVp);
         program.setUniform(program.getUniformBinding("taaMetrics"), metrics, sizeof(metrics));
         program.setUniform(program.getUniformBinding("taaParams"), params, sizeof(params));
         program.setUniform(program.getUniformBinding("taaJitter"), offset, sizeof(offset));
         program.setUniform(program.getUniformBinding("taaDepthParams"), depth, sizeof(depth));
-        program.setUniform(program.getUniformBinding("currentViewProjection"), identity, sizeof(identity));
+        program.setUniform(program.getUniformBinding("currentViewProjection"), currentVp, sizeof(currentVp));
         adapter.setStateDepthTestAlways();
         program.submit({0, 0});
     }
 
-    std::vector<Pixel> readTarget(uint8_t blitView = 1) {
-        bgfx::blit(blitView, readback, 0, 0, targetTexture);
-        std::vector<Pixel> result(size_t(extent)*extent);
-        std::vector<uint16_t> halves(result.size() * 4);
-        const auto ready = bgfx::readTexture(readback,
-            productionPrecision ? static_cast<void*>(halves.data()) : static_cast<void*>(result.data()));
+    void requireReadbackAvailable() const {
+        if (readbackFailed) throw std::runtime_error("TAA fixture readback already failed");
+    }
+
+    void waitForReadback(uint32_t ready) {
         for (int i = 0; i < 120 && adapter.gpuFrameCounter() < ready; ++i) adapter.endFrame();
-        CHECK(adapter.gpuFrameCounter() >= ready);
-        if (productionPrecision) {
-            for (size_t i = 0; i < result.size(); ++i)
-                for (size_t c = 0; c < 4; ++c) result[i][c] = bx::halfToFloat(halves[i * 4 + c]);
+        const bool complete = adapter.gpuFrameCounter() >= ready;
+        CHECK(complete);
+        if (!complete) {
+            readbackFailed = true;
+            throw std::runtime_error("TAA fixture GPU readback timed out");
         }
-        return result;
+    }
+
+    std::vector<uint16_t> readHalves(bgfx::TextureHandle staging,
+        bgfx::TextureHandle source, uint8_t blitView) {
+        requireReadbackAvailable();
+        readbackHalves.resize(size_t(extent) * extent * 4);
+        bgfx::blit(blitView, staging, 0, 0, source);
+        waitForReadback(bgfx::readTexture(staging, readbackHalves.data()));
+        return readbackHalves;
+    }
+
+    std::vector<uint8_t> readBytes(bgfx::TextureHandle staging,
+        bgfx::TextureHandle source, uint8_t blitView) {
+        requireReadbackAvailable();
+        readbackBytes.resize(size_t(extent) * extent * 4);
+        bgfx::blit(blitView, staging, 0, 0, source);
+        waitForReadback(bgfx::readTexture(staging, readbackBytes.data()));
+        return readbackBytes;
+    }
+
+    std::vector<Pixel> readTarget(uint8_t blitView = 1) {
+        requireReadbackAvailable();
+        readbackPixels.resize(size_t(extent) * extent);
+        readbackHalves.resize(readbackPixels.size() * 4);
+        bgfx::blit(blitView, readback, 0, 0, targetTexture);
+        waitForReadback(bgfx::readTexture(readback, productionPrecision
+            ? static_cast<void*>(readbackHalves.data()) : static_cast<void*>(readbackPixels.data())));
+        if (productionPrecision) {
+            for (size_t i = 0; i < readbackPixels.size(); ++i)
+                for (size_t c = 0; c < 4; ++c)
+                    readbackPixels[i][c] = bx::halfToFloat(readbackHalves[i * 4 + c]);
+        }
+        return readbackPixels;
     }
 };
 
@@ -260,7 +314,8 @@ TEST_CASE(mask_uv_and_three_opacity_sources_share_gbuffer_shadow_and_motion_cove
     GBufferPass gbuffer;gbuffer.setGbufferSize(kSize,kSize);ctx.gbufferPass=&gbuffer;
     MotionVectorPass motion;motion.setOutputSize(kSize,kSize);motion.setRequestedThisFrame(true);
     ShadowCaster shadow;shadow.ensureProgram(f.pool);CHECK(shadow.isProgramReady());
-    auto colorRead=bgfx::createTexture2D(kSize,kSize,false,1,bgfx::TextureFormat::RGBA8,
+    auto colorRead=bgfx::createTexture2D(kSize,kSize,false,1,
+        GBufferLayout::kColorFormats[GBufferLayout::kEmissiveCoverageAttachment],
         BGFX_TEXTURE_READ_BACK|BGFX_TEXTURE_BLIT_DST);f.textures.push_back(colorRead);
     auto motionRead=bgfx::createTexture2D(kSize,kSize,false,1,bgfx::TextureFormat::RGBA16F,
         BGFX_TEXTURE_READ_BACK|BGFX_TEXTURE_BLIT_DST);f.textures.push_back(motionRead);
@@ -271,26 +326,18 @@ TEST_CASE(mask_uv_and_three_opacity_sources_share_gbuffer_shadow_and_motion_cove
         std::memcpy(material.uniformSlots[0].data,uv,16);std::memcpy(material.uniformSlots[1].data,opacitySource,16);
         material.textures[0].texture.id=source?3:1;
         CHECK(gbuffer.execute(ctx)==1);
-        std::vector<uint8_t> gbufferPixels(kSize*kSize*4);
-        bgfx::blit(200,colorRead,0,0,gbuffer.gbufferMaterialRt());
-        auto ready=bgfx::readTexture(colorRead,gbufferPixels.data());
-        for(int i=0;i<120&&f.adapter.gpuFrameCounter()<ready;++i)f.adapter.endFrame();
-        CHECK(f.adapter.gpuFrameCounter()>=ready);
+        const auto gbufferPixels=f.readHalves(colorRead,gbuffer.gbufferMaterialRt(),200);
         // Seed motion history, then replay against the current borrowed GBuffer depth.
         CHECK(motion.execute(ctx)==1);f.adapter.endFrame();
         CHECK(gbuffer.execute(ctx)==1);CHECK(motion.execute(ctx)==1);
-        std::vector<uint16_t> motionPixels(kSize*kSize*4);
-        bgfx::blit(200,motionRead,0,0,motion.velocityTexture());
-        ready=bgfx::readTexture(motionRead,motionPixels.data());
-        for(int i=0;i<120&&f.adapter.gpuFrameCounter()<ready;++i)f.adapter.endFrame();
-        CHECK(f.adapter.gpuFrameCounter()>=ready);
+        const auto motionPixels=f.readHalves(motionRead,motion.velocityTexture(),200);
         f.adapter.setViewFrameBuffer(0,f.target);f.adapter.setViewRect(0,0,0,kSize,kSize);
         f.adapter.setViewTransform(0,frame.view,frame.projection);f.adapter.setViewClearRaw(0,BGFX_CLEAR_COLOR,0);
         CHECK(shadow.drawCasters(f.adapter,0,BGFX_STATE_WRITE_RGB|BGFX_STATE_WRITE_A,scene,meshes,textures,materials)==1);
         const auto shadowPixels=f.readTarget(200);
         int mismatchedShadow=0,mismatchedMotion=0,covered=0,holes=0;std::vector<bool> footprint;
         for(int y=1;y<kSize-1;++y)for(int x=1;x<kSize-1;++x){const size_t p=y*kSize+x;
-            const bool expected=gbufferPixels[p*4+3]>127;
+            const bool expected=bx::halfToFloat(gbufferPixels[p*4+3])>.5f;
             if(expected)++covered;else ++holes;footprint.push_back(expected);
             if((shadowPixels[p][3]>.5f)!=expected)++mismatchedShadow;
             if((bx::halfToFloat(motionPixels[p*4+3])>.5f)!=expected)++mismatchedMotion;}
@@ -363,12 +410,7 @@ TEST_CASE(rigid_gbuffer_and_shadow_batches_match_individual_draws)
     f.textures.push_back(normalReadback);
     CHECK(bgfx::isValid(normalReadback));
     auto readNormals=[&]() {
-        bgfx::blit(8,normalReadback,0,0,gbuffer.gbufferNormalRt());
-        std::vector<uint8_t> result(kSize*kSize*4);
-        const auto readyFrame=bgfx::readTexture(normalReadback,result.data());
-        for(int i=0;i<120 && f.adapter.gpuFrameCounter()<readyFrame;++i) f.adapter.endFrame();
-        CHECK(f.adapter.gpuFrameCounter()>=readyFrame);
-        return result;
+        return f.readBytes(normalReadback,gbuffer.gbufferNormalRt(),8);
     };
     CHECK(gbuffer.execute(ctx)==6);
     const auto baseline=readNormals();
@@ -701,7 +743,7 @@ TEST_CASE(motion_rasterized_geometry_removes_jitter_without_removing_real_motion
             uniform("previousViewProjection",previousData,sizeof(previousData));
             uniform("bones",currentBones.data(),sizeof(currentBones));
             uniform("previousBones",bones.data(),sizeof(bones));
-            const float params[4]={float(skinned),1,0,0};
+            const float params[4]={float(skinned),1,0,float(perspective)};
             const float offsets[4]={jitter.x/kSize,jitter.y/kSize,previousJitter.x/kSize,previousJitter.y/kSize};
             uniform("motionParams",params,sizeof(params));
             uniform("motionJitter",offsets,sizeof(offsets));
@@ -722,8 +764,10 @@ TEST_CASE(motion_rasterized_geometry_removes_jitter_without_removing_real_motion
                 const auto& p=pixels[y*kSize+x];
                 const float previousX=(2*(x+.5f-jitter.x)/kSize-1)-(moving?4.0f/kSize:0);
                 const float expectedDepth=.5f+(sloped?.16f:0)*previousX;
-                valid=valid && std::abs(p[3]-(sloped?1.01f:1.0f))<.0001f
-                    && std::abs(p[2]-expectedDepth)<.0001f;
+                const float expectedCode=fixtureMotionCode(expectedDepth,sloped?.01f:0.f,perspective!=0);
+                const float encodedDepth=perspective?1-expectedDepth:expectedDepth;
+                valid=valid && std::abs(p[3]-expectedCode)<.0001f
+                    && std::abs(p[2]-encodedDepth)<.0001f;
                 error=std::max(error,std::max(std::abs(p[0]*kSize-(moving?2.0f:0)),std::abs(p[1]*kSize)));
             }
             CHECK(valid);
@@ -790,14 +834,15 @@ TEST_CASE(taa_gpu_resident_ping_pong_uses_immediately_previous_frame)
         bgfx::blit(1,snapshots[frame],0,0,colors[write]);
         fixture.adapter.endFrame();
     }
-    std::array<std::vector<uint16_t>,frames> pixels;
+    fixture.requireReadbackAvailable();
+    auto& pixels=fixture.residentReadbackHalves;
+    pixels.resize(frames);
     uint32_t lastReady=0;
     for(int frame=0;frame<frames;++frame) {
         pixels[frame].resize(kSize*kSize*4);
         lastReady=std::max(lastReady,bgfx::readTexture(snapshots[frame],pixels[frame].data()));
     }
-    for(int i=0;i<120 && fixture.adapter.gpuFrameCounter()<lastReady;++i) fixture.adapter.endFrame();
-    CHECK(fixture.adapter.gpuFrameCounter()>=lastReady);
+    fixture.waitForReadback(lastReady);
     float worstError=0;
     for(int frame=0;frame<frames;++frame) {
         const size_t center=(16*kSize+16)*4;
@@ -863,7 +908,7 @@ TEST_CASE(taa_rejection_probe_with_real_gbuffer_depth_replay)
             if (coverage > 0.5) {
                 let probeMotion = sample(motionVectors, surfaceUv)
                 if (probeMotion.z < 0.0 || probeMotion.z > 1.0) { reason = 4.0 }
-                if (probeMotion.w > 1.0499) { reason = 3.0 }
+                if (probeMotion.w >= 1.999) { reason = 3.0 }
                 if (probeMotion.w < 0.5) { reason = 2.0 }
             }
             if (taaParams.w < 0.5) { reason = 1.0 }
@@ -994,7 +1039,7 @@ material ProbeCopy {
                         for(uint8_t i=0;i<6;++i) fill.setTexture(i,fill.getTextureBinding(names[i]),toShaderTexture(i==1?normal:white));
                         f.adapter.setStateOpaqueLEQUAL(true); fill.submit({view,0});
                     } else {
-                        const float params[4]={0,1,0,0}, offsets[4]={jitter.x/kSize,jitter.y/kSize,oldJitter.x/kSize,oldJitter.y/kSize};
+                        const float params[4]={0,1,0,1}, offsets[4]={jitter.x/kSize,jitter.y/kSize,oldJitter.x/kSize,oldJitter.y/kSize};
                         uniform(motion,"motionParams",params,sizeof(params)); uniform(motion,"motionJitter",offsets,sizeof(offsets));
                         uniform(motion,"previousWorld",identityData,sizeof(identityData)); uniform(motion,"previousViewProjection",oldData,sizeof(oldData));
                         uniform(motion,"bones",bones.data(),sizeof(bones)); uniform(motion,"previousBones",bones.data(),sizeof(bones));
@@ -1014,21 +1059,21 @@ material ProbeCopy {
             const auto historyTex=f.input(history,true);
             const std::array<bgfx::TextureHandle,6> bindings={f.adapter.getFboAttachment(colorFbo,0),historyTex,
                 f.adapter.getFboAttachment(gbuffer,2),f.adapter.getFboAttachment(gbuffer,3),motionTex,f.adapter.getFboAttachment(gbuffer,4)};
-            f.program=probe; f.submitResolve(jitter,bindings,frame>0,6,f.target);
+            f.program=probe; f.submitResolve(jitter,bindings,frame>0,6,f.target,projection,true);
             const auto diagnostic=f.readTarget();
             if(kSize==127 && shape==1 && background==1 && frame>=6 && frame<16) {
                 const size_t watched=108*kSize+90;
                 std::cout << "[TAA watched] legacy=" << legacyFeedback << " frame=" << frame << " old=" << history[watched][0]
                           << " reason=" << diagnostic[watched][0] << " feedback=" << diagnostic[watched][1];
                 for(int mode:{7,9}) {
-                    f.submitResolve(jitter,bindings,frame>0,float(mode),f.target);
+                    f.submitResolve(jitter,bindings,frame>0,float(mode),f.target,projection,true);
                     const auto detail=f.readTarget();
                     std::cout << " mode" << mode << '=';
                     for(float v:detail[watched]) std::cout << v << ',';
                 }
                 std::cout << '\n';
             }
-            f.program=resolve; f.submitResolve(jitter,bindings,frame>0,0,f.target);
+            f.program=resolve; f.submitResolve(jitter,bindings,frame>0,0,f.target,projection,true);
             history=f.readTarget();
             if(frame>=8) for(int y=4;y<kSize-4;++y) for(int x=4;x<kSize-4;++x) {
                 const auto i=y*kSize+x; const int reason=std::clamp(int(diagnostic[i][0]+.5f),0,6);
@@ -1044,7 +1089,7 @@ material ProbeCopy {
                         std::cout << " diagnostic="; for(float v:diagnostic[i]) std::cout << v << ',';
                         std::cout << '\n';
                         for(int mode=7;mode<=9;++mode) {
-                            f.program=probe; f.submitResolve(jitter,bindings,true,float(mode),f.target);
+                            f.program=probe; f.submitResolve(jitter,bindings,true,float(mode),f.target,projection,true);
                             const auto details=f.readTarget();
                             std::cout << "[TAA detail] mode=" << mode << " values=";
                             for(float v:details[i]) std::cout << v << ',';
@@ -1107,7 +1152,7 @@ TEST_CASE(taa_static_sloped_surface_retains_history_without_accepting_disocclusi
                 const float z=foreground ? .2f+slope*(x+.5f-jitter.x) : .9f;
                 current[i]=foreground ? Pixel{1,0,0,1} : Pixel{0,0,1,1};
                 world[i]={0,0,z,1}; surface[i]={0,0,0,1};
-                velocity[i]={0,0,z,1+(foreground && footprintEnabled?slope:0)};
+                velocity[i]={0,0,z,fixtureMotionCode(z,foreground && footprintEnabled?slope:0)};
             }
             if(frame>=16) {
                 const auto weights=fixture.dispatch(jitter,current,history,world,surface,velocity,true,2);
@@ -1134,7 +1179,7 @@ TEST_CASE(taa_static_sloped_surface_retains_history_without_accepting_disocclusi
         std::vector<Pixel> current(kSize*kSize,Pixel{0,0,1,1});
         std::vector<Pixel> world(kSize*kSize,Pixel{0,0,.5f,1});
         std::vector<Pixel> surface(kSize*kSize,Pixel{0,0,0,1});
-        std::vector<Pixel> velocity(kSize*kSize,Pixel{0,0,.5f,1+slope});
+        std::vector<Pixel> velocity(kSize*kSize,Pixel{0,0,.5f,fixtureMotionCode(.5f,slope)});
         std::vector<Pixel> occluded(kSize*kSize,Pixel{1,0,0,.47f});
         const auto weight=fixture.dispatch({},current,occluded,world,surface,velocity,true,2);
         CHECK(weight[16*kSize+16][0]==0);
@@ -1283,4 +1328,272 @@ TEST_CASE(taa_recursive_hard_edges_converge_without_surface_class_flicker)
 #endif
 }
 
+TEST_SUITE_END
+
+TEST_SUITE(AYRenderer_TAAFarDepthGpu)
+TEST_CASE(taa_far_disocclusion_rejects_history_inside_current_color_bounds)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_TAA_GPU_TEST");
+    if(!backend || !backend[0])SKIP_TEST("Requires isolated AY_TAA_GPU_TEST=d3d11/d3d12");
+    TaaGpuFixture f;
+    const bool ready=f.initialize(backend,true);
+    CHECK(ready);if(!ready)return;
+    const auto expectedBackend=std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11;
+    CHECK(bgfx::getRendererType()==expectedBackend);
+    if(bgfx::getRendererType()!=expectedBackend)return;
+
+    GBufferPass gbuffer;gbuffer.setGbufferSize(kSize,kSize);
+    MotionVectorPass motion;motion.setOutputSize(kSize,kSize);motion.setRequestedThisFrame(true);
+    GpuMesh mesh;
+    struct Cleanup {
+        BGFXAdapter& adapter;MotionVectorPass& motion;GBufferPass& gbuffer;GpuMesh& mesh;
+        ~Cleanup(){motion.destroyResources(adapter);gbuffer.destroyResources(adapter);
+            adapter.destroy(mesh.vertexBuffer);adapter.destroy(mesh.indexBuffer);}
+    } cleanup{f.adapter,motion,gbuffer,mesh};
+    struct Vertex {float p[3],n[3],uv[2],t[4],ids[4],weights[4];};
+    const Vertex vertices[]={
+        {{-1,-1,0},{0,0,-1},{0,1},{1,0,0,1},{0,0,0,0},{1,0,0,0}},
+        {{1,-1,0},{0,0,-1},{1,1},{1,0,0,1},{0,0,0,0},{1,0,0,0}},
+        {{1,1,0},{0,0,-1},{1,0},{1,0,0,1},{0,0,0,0},{1,0,0,0}},
+        {{-1,1,0},{0,0,-1},{0,0},{1,0,0,1},{0,0,0,0},{1,0,0,0}}};
+    const uint16_t indices[]={0,2,1,0,3,2};
+    bgfx::VertexLayout layout;
+    layout.begin().add(bgfx::Attrib::Position,3,bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Normal,3,bgfx::AttribType::Float).add(bgfx::Attrib::TexCoord0,2,bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Tangent,4,bgfx::AttribType::Float).add(bgfx::Attrib::Indices,4,bgfx::AttribType::Float)
+        .add(bgfx::Attrib::Weight,4,bgfx::AttribType::Float).end();
+    mesh.vertexBuffer=f.adapter.createVertexBuffer(vertices,sizeof(vertices),layout);
+    mesh.indexBuffer=f.adapter.createIndexBuffer(indices,sizeof(indices));mesh.indexCount=6;
+    CHECK(bgfx::isValid(mesh.vertexBuffer)&&bgfx::isValid(mesh.indexBuffer));
+    if(!bgfx::isValid(mesh.vertexBuffer)||!bgfx::isValid(mesh.indexBuffer))return;
+    std::unordered_map<uint64_t,GpuMesh> meshes{{1,mesh}};
+    constexpr float currentValue=51.f/255.f,oldValue=77.f/255.f;
+    std::vector<Pixel> oldPixels(kSize*kSize,Pixel{oldValue,oldValue,oldValue,1});
+    std::vector<Pixel> currentPixels(kSize*kSize);
+    for(int y=0;y<kSize;++y)for(int x=0;x<kSize;++x){
+        const float value=(x%3==0?26.f:(x%3==1?51.f:77.f))/255.f;
+        currentPixels[size_t(y)*kSize+x]={value,value,value,1};
+    }
+    const auto oldTexture=f.input(oldPixels,true,true);
+    const auto currentTexture=f.input(currentPixels,true,true);
+    const auto historyTexture=bgfx::createTexture2D(kSize,kSize,false,1,bgfx::TextureFormat::RGBA16F,
+        BGFX_TEXTURE_BLIT_DST|BGFX_SAMPLER_POINT|BGFX_SAMPLER_U_CLAMP|BGFX_SAMPLER_V_CLAMP);
+    CHECK(bgfx::isValid(oldTexture)&&bgfx::isValid(currentTexture)&&bgfx::isValid(historyTexture));
+    if(bgfx::isValid(historyTexture))f.textures.push_back(historyTexture);
+    if(!bgfx::isValid(oldTexture)||!bgfx::isValid(currentTexture)||!bgfx::isValid(historyTexture))return;
+    std::unordered_map<uint64_t,GpuTexture> textures;
+    textures[1].handle=oldTexture;textures[2].handle=currentTexture;
+    for(auto& [id,texture]:textures){texture.width=kSize;texture.height=kSize;}
+    std::unordered_map<uint64_t,GpuMaterial> materials;
+    auto& material=materials[1];material.shader=f.program;material.doubleSided=true;
+    material.hasColorOverride=true;material.colorOverride={1,1,1,1};
+    material.textures.push_back({"baseColorTexture",ayt::shader::InvalidBinding,{1}});
+    ayt::render::RenderScene scene;
+    FrameContext frame;frame.view=ayt::math::Float4x4::identity();frame.cameraPosition={0,0,0};
+    frame.frustumCulling=false;
+    PassExecContext ctx{f.adapter,f.pool,scene,meshes,textures,materials,0,0,kSize,kSize,frame};
+    ctx.gbufferPass=&gbuffer;ctx.motionVectorPass=&motion;
+
+    // Every current surface has an actual previous MotionVectorPass draw,
+    // including background draws hidden by the foreground at seed time.
+    const auto drawScene=[&](bool perspective,bool occluded,bool oldColor){
+        scene.clear();material.textures[0].texture.id=oldColor?1:2;
+        for(int object=0;object<(occluded?2:1);++object){
+            const float z=object?500.f:1000.f;
+            ayt::render::DrawItem item;item.mesh.id=1;item.material.id=1;item.motionObjectId=object+1;
+            item.world=ayt::math::Float4x4::identity();
+            item.world.row[0].x=item.world.row[1].y=perspective?z:1.f;
+            item.world.row[2].w=z;scene.add(item);
+        }
+        CHECK(gbuffer.execute(ctx)==(occluded?2u:1u));
+        // Separate completion boundaries make GBuffer -> borrowed depth ->
+        // resolve order explicit without changing the engine View remap.
+        f.adapter.endFrame();
+        CHECK(motion.execute(ctx)==(occluded?2u:1u));f.adapter.endFrame();
+    };
+    const auto resolve=[&](bool hasHistory,float debugMode){
+        const std::array<bgfx::TextureHandle,6> bindings={gbuffer.gbufferAlbedoRt(),historyTexture,
+            gbuffer.gbufferWorldPositionRt(),gbuffer.gbufferMaterialRt(),motion.velocityTexture(),gbuffer.gbufferDepthRt()};
+        const char* names[]={"currentColor","historyColor","worldPosition","geometryData","motionVectors","sceneDepth"};
+        configureFullscreenPassView(f.adapter,0,f.target,0,0,kSize,kSize);f.geometry.bind(f.adapter);
+        for(uint8_t i=0;i<6;++i)f.program.setTexture(i,f.program.getTextureBinding(names[i]),toShaderTexture(bindings[i]));
+        const float metrics[4]={1.f/kSize,1.f/kSize,float(kSize),float(kSize)};
+        const float params[4]={TAAPass::kStaticHistoryWeight,TAAPass::kMovingHistoryWeight,
+            TAAPass::kNeighborhoodExpansion,hasHistory?1.f:0.f};
+        const bool perspectiveDepth=std::abs(frame.projection(3,3))<1.e-5f
+            && std::abs(frame.projection(3,2))>1.e-5f;
+        const float jitter[4]={0,0,1,1},depth[4]={TAAPass::kHistoryDepthTolerance,debugMode,
+            perspectiveDepth?1.f:0.f,TAAPass::kHistoryDepthRelativeTolerance};
+        float vp[16];toBgfxColumnMajor(frame.projection*frame.view,vp);
+        f.program.setUniform(f.program.getUniformBinding("taaMetrics"),metrics,sizeof(metrics));
+        f.program.setUniform(f.program.getUniformBinding("taaParams"),params,sizeof(params));
+        f.program.setUniform(f.program.getUniformBinding("taaJitter"),jitter,sizeof(jitter));
+        f.program.setUniform(f.program.getUniformBinding("taaDepthParams"),depth,sizeof(depth));
+        f.program.setUniform(f.program.getUniformBinding("currentViewProjection"),vp,sizeof(vp));
+        f.adapter.setStateDepthTestAlways();f.program.submit({0,0});return f.readTarget();
+    };
+    for(bool perspective:{true,false})for(bool reveal:{false,true}){
+        // Independently authored LH projection; no depth reconstruction from
+        // the production shader appears in the expected color/validity oracle.
+        frame.projection=ayt::math::Float4x4::identity();
+        frame.projection.row[2].z=perspective?20000.f/19999.9f:1.f/19999.9f;
+        frame.projection.row[2].w=perspective?-2000.f/19999.9f:-.1f/19999.9f;
+        frame.projection.row[3].z=perspective?1.f:0.f;
+        frame.projection.row[3].w=perspective?0.f:1.f;
+        motion.invalidateHistory();
+        drawScene(perspective,reveal,true); // Warm Motion's genuine object history.
+        drawScene(perspective,reveal,true);
+        const auto seed=resolve(false,0);
+        bgfx::blit(200,historyTexture,0,0,f.targetTexture);f.adapter.endFrame();
+        drawScene(perspective,false,false);
+        const auto image=resolve(true,0);
+        const auto valid=resolve(true,1);
+        const auto feedback=resolve(true,2);
+        const auto clipping=resolve(true,3);
+        unsigned checked=0;
+        const float storedOld=bx::halfToFloat(bx::halfFromFloat(oldValue));
+        const float expectedColor=reveal?currentValue:
+            currentValue+(storedOld-currentValue)*TAAPass::kStaticHistoryWeight;
+        // Test every interior center of the dark/medium/bright stripe triplet.
+        // All 3x3 color bounds contain oldValue, so clipping cannot mask depth.
+        for(int y=4;y<kSize-4;++y)for(int x=4;x<kSize-4;++x)if(x%3==1){
+            const size_t p=size_t(y)*kSize+x;++checked;
+            CHECK_FLOAT_EQ(seed[p][0],storedOld,.0005f);
+            for(int c=0;c<3;++c)CHECK_FLOAT_EQ(image[p][c],expectedColor,.001f);
+            CHECK_FLOAT_EQ(valid[p][0],reveal?1.f:0.f,.001f);
+            CHECK_FLOAT_EQ(valid[p][1],reveal?0.f:1.f,.001f);
+            CHECK_FLOAT_EQ(feedback[p][0],reveal?0.f:TAAPass::kStaticHistoryWeight,.001f);
+            CHECK_FLOAT_EQ(clipping[p][0],0.f,.001f);
+        }
+        CHECK(checked==192u);
+        const size_t watched=size_t(16)*kSize+16;
+        std::cerr<<"[TAA far depth] projection="<<(perspective?"perspective":"orthographic")
+            <<" reveal="<<reveal<<" seed="<<seed[watched][0]<<" seedDepth="<<seed[watched][3]
+            <<" output="<<image[watched][0]<<" expected="<<expectedColor
+            <<" currentDepth="<<image[watched][3]<<" feedback="<<feedback[watched][0]
+            <<" valid="<<valid[watched][1]<<" clip="<<clipping[watched][0]<<'\n';
+    }
+#else
+    SKIP_TEST("Windows D3D device required");
+#endif
+}
+TEST_SUITE_END
+
+TEST_SUITE(AYRenderer_TAAEncodingBoundaryGpu)
+
+TEST_CASE(taa_invalid_geometry_history_does_not_become_sky_in_perspective_encoding)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_TAA_GPU_TEST");
+    if(!backend || !backend[0])SKIP_TEST("Requires isolated AY_TAA_GPU_TEST=d3d11/d3d12");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose an actual D3D backend explicitly");
+    TaaGpuFixture f;
+    const bool ready=f.initialize(backend,true);CHECK(ready);if(!ready)return;
+    if(bgfx::getRendererType()!=(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11))
+        throw std::runtime_error("TAA boundary fixture backend mismatch");
+    const size_t watched=16*kSize+16;
+    std::vector<Pixel> world(kSize*kSize,Pixel{0,0,.2f,1});
+    std::vector<Pixel> coverage(kSize*kSize,Pixel{0,0,0,1});
+    std::vector<Pixel> velocity(kSize*kSize,Pixel{0,0,0,0});
+    std::vector<Pixel> depth(kSize*kSize,Pixel{.5f,0,0,0});
+    std::vector<Pixel> seedColor(kSize*kSize,Pixel{.75f,.75f,.75f,1});
+    std::vector<Pixel> emptyHistory(kSize*kSize,Pixel{0,0,0,-1});
+    auto vp=ayt::math::Float4x4::identity();
+    vp.row[2].z=10.f/9.9f;vp.row[2].w=-1.f/9.9f;
+    vp.row[3].z=1;vp.row[3].w=0;
+    const auto draw=[&](const std::vector<Pixel>& current,
+                        const std::vector<Pixel>& history,bool historyValid,float debug){
+        const std::array<const std::vector<Pixel>*,6> source={
+            &current,&history,&world,&coverage,&velocity,&depth};
+        std::array<bgfx::TextureHandle,6> bindings;
+        for(size_t i=0;i<source.size();++i){
+            bindings[i]=f.input(*source[i],i>=1,i==0 || i==3);
+            CHECK(bgfx::isValid(bindings[i]));
+            if(!bgfx::isValid(bindings[i]))throw std::runtime_error("boundary fixture texture allocation failed");
+        }
+        f.submitResolve({},bindings,historyValid,debug,f.target,vp,true);
+        return f.readTarget();
+    };
+    // Seed through the real resolve, with opaque geometry but no valid motion.
+    // The positive invalid marker must survive perspective complementing.
+    const auto seed=draw(seedColor,emptyHistory,false,0);
+    CHECK_FLOAT_EQ(seed[watched][3],2.f,.0001f);
+    for(auto& p:coverage)p[3]=0;
+    for(auto& p:depth)p[0]=1;
+    std::vector<Pixel> current(kSize*kSize);
+    for(int y=0;y<kSize;++y)for(int x=0;x<kSize;++x){
+        const float c=x%3==0?0.f:(x%3==1?.2f:.8f);
+        current[y*kSize+x]={c,c,c,1};
+    }
+    // .75 lies inside the current [0,.8] color box, so clipping cannot hide an
+    // invalid geometry marker incorrectly becoming negative sky history.
+    const auto image=draw(current,seed,true,0);
+    const auto feedback=draw(current,seed,true,2);
+    const auto validity=draw(current,seed,true,1);
+    CHECK_FLOAT_EQ(image[watched][0],.2f,.001f);
+    CHECK_FLOAT_EQ(image[watched][3],-1.f,.0001f);
+    CHECK_FLOAT_EQ(feedback[watched][0],0.f,.0001f);
+    CHECK_FLOAT_EQ(validity[watched][0],1.f,.0001f);
+    CHECK_FLOAT_EQ(validity[watched][1],0.f,.0001f);
+    auto skyHistory=seed;
+    for(auto& p:skyHistory)p[3]=-1;
+    const auto control=draw(current,skyHistory,true,0);
+    const float storedSeed=seed[watched][0];
+    CHECK_FLOAT_EQ(control[watched][0],.2f+(storedSeed-.2f)*.92f,.001f);
+#else
+    SKIP_TEST("Windows D3D device required");
+#endif
+}
+
+TEST_CASE(taa_special_reactive_neighbor_cannot_hide_valid_opaque_velocity)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_TAA_GPU_TEST");
+    if(!backend || !backend[0])SKIP_TEST("Requires isolated AY_TAA_GPU_TEST=d3d11/d3d12");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose an actual D3D backend explicitly");
+    TaaGpuFixture f;
+    const bool ready=f.initialize(backend,true);CHECK(ready);if(!ready)return;
+    if(bgfx::getRendererType()!=(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11))
+        throw std::runtime_error("TAA boundary fixture backend mismatch");
+    const size_t watched=16*kSize+16,left=watched-1,right=watched+1;
+    std::vector<Pixel> current(kSize*kSize),history(kSize*kSize,Pixel{.75f,.75f,.75f,.5f});
+    std::vector<Pixel> world(kSize*kSize,Pixel{0,0,.7f,1});
+    std::vector<Pixel> coverage(kSize*kSize,Pixel{0,0,0,1});
+    std::vector<Pixel> velocity(kSize*kSize,Pixel{0,0,0,0});
+    for(int y=0;y<kSize;++y)for(int x=0;x<kSize;++x){
+        const float c=x%3==0?0.f:(x%3==1?.2f:.8f);
+        current[y*kSize+x]={c,c,c,1};
+    }
+    // w=4 means reactive with usable velocity but unusable opaque depth/slope.
+    // Its nearer raster depth may not displace the valid right-hand neighbor.
+    world[left][2]=.1f;world[right][2]=.6f;
+    velocity[left]={0,0,.5f,4};velocity[right]={0,0,.5f,1};
+    const auto image=f.dispatch({},current,history,world,coverage,velocity,true,0);
+    const auto feedback=f.dispatch({},current,history,world,coverage,velocity,true,2);
+    CHECK_FLOAT_EQ(image[watched][0],.2f+(.75f-.2f)*.92f,.001f);
+    CHECK_FLOAT_EQ(feedback[watched][0],.92f,.001f);
+
+    // Removing the sole valid opaque neighbor must now reject; this control
+    // prevents unconditional acceptance from satisfying the first comparison.
+    velocity[right][3]=0;
+    const auto missing=f.dispatch({},current,history,world,coverage,velocity,true,2);
+    CHECK_FLOAT_EQ(missing[watched][0],0.f,.0001f);
+
+    // The same special code remains usable at a reactive CENTER: preserve the
+    // original 15% transparent feedback rather than treating it as opaque.
+    velocity[watched]={0,0,.5f,4};
+    const auto reactive=f.dispatch({},current,history,world,coverage,velocity,true,0);
+    const auto reactiveWeight=f.dispatch({},current,history,world,coverage,velocity,true,2);
+    CHECK_FLOAT_EQ(reactive[watched][0],.2f+(.75f-.2f)*(.92f*.15f),.001f);
+    CHECK_FLOAT_EQ(reactiveWeight[watched][0],.92f*.15f,.001f);
+#else
+    SKIP_TEST("Windows D3D device required");
+#endif
+}
 TEST_SUITE_END

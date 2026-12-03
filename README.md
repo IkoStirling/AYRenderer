@@ -513,8 +513,9 @@ local [-1,1] 盒裁剪，+Z 面向接收表面，XY 为 UV。无纹理时也可�
 保留世界位置、AO/模型ID、emissive/coverage 和原深度；稳定列表顺序决定重叠结果。
 两组全尺寸 MRT 交替读写、借用原深度；缺资源不发布部分结果；禁用时下一帧释放私有目标。
 Editor 提供明确标注 test projector 的地面预览及 opacity，不是 ECS 创作/场景保存功能。
-首版是正确性优先的全屏复制，每项一次draw；全尺寸两组颜色约40 bytes/pixel，
-大量可见贴花尚无tile/scissor/atlas优化。仅不透明/切孔接收，不改轮廓、深度或透明材质。
+每项可见贴花仍做一次全屏绘制。两组全尺寸颜色附件使用与主 GBuffer 相同的格式，
+逻辑负载共 64 字节/像素。RT2 保存 float32 世界位置，RT3 保存 float16 HDR 发射值和覆盖信息。
+仅不透明和切孔表面接收贴花。详细格式及成本见 [GBuffer 当前契约](docs/gbuffer-current.md)。
 
 ## 体积光／雾 v1（2026-10-06）
 
@@ -527,6 +528,9 @@ Deferred HDR：Lighting → SSR → DepthHaze → Volumetric → Transparent →
 透明自身尚未在介质中积分（在雾后合成），不冒充完整体积透明材质。
 
 ## 新画面能力：SSR v1（2026-10-06）
+
+本节记录首版行为。当前实现的环境贴图条件与求交更新见[独立 SSR](#2026-10-19-扩展灯透明-pbr-与独立-ssr)
+及 [SSR 有界细化与端点一致性](docs/ssr-refinement-20261203.md)。
 
 Deferred 在 Lighting 后、DepthHaze/Transparent 前提供不透明 SSR；默认关闭。
 高级 Host 使用 `setSsrSettings`，Editor Render 面板提供开关、强度及

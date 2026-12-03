@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/PassExecContext.h"
 #include "detail/PresentationPass.h"
@@ -41,7 +43,7 @@ private:
     bool ensureLut(BGFXAdapter& adapter);
 
     FullscreenPassGeometry _geometry;
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     bgfx::TextureHandle _lutTexture = BGFX_INVALID_HANDLE;
     ayt::shader::BindingId _tInputColor = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _tColorLut = ayt::shader::InvalidBinding;

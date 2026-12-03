@@ -25,7 +25,10 @@ bool bindPerformanceSurfaceLight(PassExecContext& ctx,shader::ShaderResource& pr
     float contactVp[16];toBgfxColumnMajor(ctx.frame.projection*ctx.frame.view,contactVp);
     uniform("performanceViewProjection",contactVp,64);
     float contactView[16];toBgfxColumnMajor(ctx.frame.view,contactView);uniform("performanceView",contactView,64);
-    vector("performanceContact",l.type==LightType::Point?entry.pointContactDistance:0,entry.pointContactThickness,entry.pointContactBias,entry.pointContactStrength);
+    const float contactDistance = receiveShadows && l.type == LightType::Point
+        ? entry.pointContactDistance : 0.0f;
+    vector("performanceContact", contactDistance, entry.pointContactThickness,
+           entry.pointContactBias, entry.pointContactStrength);
     texture("contactPosition",gb.worldPosition);texture("contactCoverage",gb.material);
     const auto d=l.spotDirection;
     const auto axis=std::abs(d.y)>.99f?math::FVector3(0,0,1):math::FVector3(0,1,0);

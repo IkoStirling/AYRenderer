@@ -6,8 +6,12 @@
 #include "detail/GpuResources.h"
 #include "detail/ShadowMapResources.h"
 #include "detail/ShadowCaster.h"
+#include "AYShader/Phoskia.h"
+#include "AYShader/BGFXConverter.h"
 
+#include <filesystem>
 #include <unordered_map>
+#include <vector>
 
 using ayt::render::DrawItem;
 using ayt::render::RenderScene;
@@ -74,6 +78,85 @@ TEST_CASE(draw_casters_empty_scene_returns_zero)
                              meshes,
                              textures,
                              materials) == 0);
+}
+
+TEST_CASE(owned_capacity_recovers_opaque_and_mask_programs_independently)
+{
+    using namespace ayt::shader;
+    if (!std::filesystem::exists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("Configured shaderc is unavailable");
+
+    BGFXAdapter adapter;
+    struct DeviceCleanup {
+        BGFXAdapter& adapter;
+        ~DeviceCleanup() { adapter.shutdown(); }
+    } deviceCleanup{adapter};
+    ayt::render::detail::BGFXInitParams init;
+    init.backend = ayt::render::Backend::Noop;
+    const bool initialized = adapter.initialize(init);
+    CHECK(initialized); if (!initialized) return;
+
+    BGFXCompileOptions options;
+    options.shadercPath = AY_SHADER_SHADERC_HINT;
+    options.platform = "windows"; options.profile = "s_5_0";
+    options.includeDirs = {AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT};
+    CompiledShaderProgram compiled;
+    phoskia::Compiler compiler;
+    compiler.compileToProgram(
+        "material CapacityFiller { vertex { in p : position; return vec4(p,1.0); } "
+        "fragment { return vec4(0.5,0.5,0.5,1.0); } }", {}, options, compiled);
+    CHECK(compiled.success); if (!compiled.success) return;
+
+    ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs(options.includeDirs);
+    pool.bindRendererTypeForTests(0, "windows", "s_5_0");
+    std::vector<ShaderProgramOwner> owners;
+    owners.reserve(256);
+    // Compile the filler once; each acquire creates a distinct logical identity.
+    for (size_t i = 0; i < 256; ++i) {
+        auto owner = pool.retainProgram(pool.acquire(compiled));
+        CHECK(owner.isValid()); if (!owner.isValid()) return;
+        owners.push_back(std::move(owner));
+    }
+
+    ShadowCaster caster;
+    caster.ensureProgram(pool);
+    CHECK_FALSE(caster.isProgramReady());
+    CHECK_FALSE(caster.isMaskProgramReady());
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::Capacity);
+    auto misses = pool.cacheStats();
+    caster.ensureProgram(pool);
+    CHECK(pool.cacheStats().sourceMisses == misses.sourceMisses);
+    CHECK(pool.cacheStats().binaryMisses == misses.binaryMisses);
+
+    // One free slot is sufficient for opaque, but not the separate mask program.
+    owners[0].reset();
+    pool.collectReleasedPrograms();
+    caster.ensureProgram(pool);
+    CHECK(caster.isProgramReady());
+    CHECK_FALSE(caster.isMaskProgramReady());
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::Capacity);
+    misses = pool.cacheStats();
+    const auto oneSlotRevision = pool.programCapacityRevision();
+    pool.collectReleasedPrograms();
+    caster.ensureProgram(pool);
+    CHECK(pool.programCapacityRevision() == oneSlotRevision);
+    CHECK(pool.cacheStats().sourceMisses == misses.sourceMisses);
+    CHECK(pool.cacheStats().binaryMisses == misses.binaryMisses);
+
+    owners[1].reset();
+    pool.collectReleasedPrograms();
+    CHECK(pool.programCapacityRevision() != oneSlotRevision);
+    caster.ensureProgram(pool);
+    CHECK(caster.isProgramReady());
+    CHECK(caster.isMaskProgramReady());
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::None);
+    for (size_t i = 2; i < owners.size(); ++i) CHECK(owners[i].isValid());
+
+    caster.destroy(adapter);
+    pool.collectReleasedPrograms();
+    pool.shutdown();
 }
 
 TEST_SUITE_END

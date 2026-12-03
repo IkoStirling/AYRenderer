@@ -35,8 +35,8 @@ constexpr RenderPassResourceWrite output(
 }
 
 constexpr std::array<RenderPassResourceWrite, 1> kShadowWrites = {{
-    // Sampled RGBA8 encoded depth with a private D24S8/D32F attachment.
-    output(Id::ShadowAtlas, Life::Persistent, Format::RGBA8,
+    // Sampled R32F encoded depth with a private D24S8/D32F attachment.
+    output(Id::ShadowAtlas, Life::Persistent, Format::R32F,
            Extent::Atlas, true),
 }};
 constexpr std::array<RenderPassResourceWrite, 1> kSkyboxWrites = {{
@@ -66,8 +66,8 @@ constexpr std::array<RenderPassResourceWrite, 5> kGBufferWrites = {{
     output(Id::GBufferAlbedo, Life::Persistent, Format::RGBA8,
            Extent::Full, true),
     output(Id::GBufferNormal, Life::Persistent, Format::RGBA8),
-    output(Id::GBufferWorldPosition, Life::Persistent, Format::RGBA16F),
-    output(Id::GBufferSurface, Life::Persistent, Format::RGBA8),
+    output(Id::GBufferWorldPosition, Life::Persistent, Format::RGBA32F),
+    output(Id::GBufferSurface, Life::Persistent, Format::RGBA16F),
     output(Id::GBufferDepth, Life::Persistent, Format::D24S8),
 }};
 constexpr std::array<RenderPassResourceRead, 1> kMotionVectorReads = {{

@@ -459,8 +459,7 @@ void PostProcessPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource primary =
-        pool.acquire(kPostProcessPhoskiaSource, kPostProcessCacheKey);
+    OwnedProgram primary(acquireProgramOwner(pool, [&] { return pool.acquire(kPostProcessPhoskiaSource, kPostProcessCacheKey); }));
     if (primary.isValid()) {
         const ayt::shader::BindingId bloomStrength =
             primary.getUniformBinding("bloomStrength");
@@ -523,9 +522,8 @@ void PostProcessPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource fallback =
-        pool.acquire(kPostProcessPassthroughSource,
-                     kPostProcessPassthroughCacheKey);
+    OwnedProgram fallback(acquireProgramOwner(pool, [&] { return pool.acquire(kPostProcessPassthroughSource,
+                     kPostProcessPassthroughCacheKey); }));
     const ayt::shader::BindingId sceneColor = fallback.isValid()
         ? fallback.getTextureBinding("sceneColor")
         : ayt::shader::InvalidBinding;

@@ -62,7 +62,8 @@ bool ShadowMapResources::resolveForSampling(BGFXAdapter& adapter, uint8_t resolv
 {
     _lastBlitOk = false;
     const bgfx::TextureHandle color = colorAttachment(adapter);
-    if (!BGFXAdapter::isValid(color) || !BGFXAdapter::isValid(_resolve) || _size == 0) {
+    if (!BGFXAdapter::isValid(color) || !BGFXAdapter::isValid(_resolve)
+        || _size == 0 || _resolveSize != _size) {
         return false;
     }
     // Dedicated resolve view (not the caster view). Optional path for
@@ -83,18 +84,21 @@ void ShadowMapResources::ensureResolve(BGFXAdapter& adapter,
                                        uint16_t size,
                                        const char* buildStamp)
 {
-    const bool stampChanged = _buildStamp != buildStamp;
-    if (stampChanged) {
-        _buildStamp = buildStamp;
-    }
-    if (BGFXAdapter::isValid(_resolve) && _size == size && !stampChanged) {
+    const bool stampChanged = _resolveBuildStamp != buildStamp;
+    if (BGFXAdapter::isValid(_resolve) && _resolveSize == size && !stampChanged) {
         return;
     }
     if (BGFXAdapter::isValid(_resolve)) {
         adapter.destroy(_resolve);
         _resolve = BGFX_INVALID_HANDLE;
     }
-    _resolve = adapter.createBlitDstTexture2D(size, size);
+    _resolveSize = 0;
+    _resolveBuildStamp = "";
+    _resolve = adapter.createBlitDstTexture2D(size, size, bgfx::TextureFormat::R32F);
+    if (BGFXAdapter::isValid(_resolve)) {
+        _resolveSize = size;
+        _resolveBuildStamp = buildStamp;
+    }
     if (!BGFXAdapter::isValid(_resolve)) {
         static uint32_t s_resolveFailLog = 0;
         // §P4 L4 (2026-08-24) — use the ShadowDiagnostics
@@ -145,6 +149,7 @@ void ShadowMapResources::ensure(BGFXAdapter& adapter,
         if (!BGFXAdapter::isValid(_color)) {
             cacheColorAttachment(adapter);
         }
+        ensureResolve(adapter, size, buildStamp);
         return;
     }
 
@@ -156,7 +161,8 @@ void ShadowMapResources::ensure(BGFXAdapter& adapter,
         _lastBlitOk = false;
     }
 
-    _fbo = adapter.createColorDepthFrameBuffer(size, size);
+    _fbo = adapter.createColorDepthFrameBuffer(size, size,
+        bgfx::TextureFormat::R32F, /*pointSampled=*/true, /*strictColorFormat=*/true);
     if (BGFXAdapter::isValid(_fbo)) {
         _size = size;
         cacheColorAttachment(adapter);
@@ -198,6 +204,8 @@ void ShadowMapResources::destroy(BGFXAdapter& adapter)
     }
     _lastBlitOk = false;
     _buildStamp = "";
+    _resolveSize = 0;
+    _resolveBuildStamp = "";
 }
 
 } // namespace ayt::render::detail

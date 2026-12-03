@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "detail/RenderPass.h"
 #include "detail/FullscreenPassGeometry.h"
 #include "AYShader/ShaderResource.h"
@@ -11,7 +13,7 @@ public:
     void destroyResources(BGFXAdapter& adapter) override;
 private:
     FullscreenPassGeometry _geometry;
-    shader::ShaderResource _program;
+    OwnedProgram _program;
     bgfx::TextureHandle _blackCube = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle _fallbackBrdf = BGFX_INVALID_HANDLE;
 };

@@ -30,7 +30,7 @@ uint32_t VolumetricPass::executePerformance(PassExecContext& ctx) {
     const auto inverse=(ctx.frame.projection*ctx.frame.view).inverse();
     for(int i=0;i<16;++i)if(!std::isfinite(inverse.ptr()[i]))return 0;
     if(!_geometry.ensure(adapter))return 0;
-    if(!_program.isValid())_program=ctx.pool.acquire(kVolumetricPhoskiaSource,kVolumetricCacheKey);
+ if(!_program.isValid())_program=acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kVolumetricPhoskiaSource,kVolumetricCacheKey); });
     if(!_program.isValid())return 0;
     bool valid=true;
     const auto uniform=[&](const char* name,const void* data,uint32_t size){auto b=_program.getUniformBinding(name);

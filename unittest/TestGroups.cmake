@@ -152,6 +152,12 @@ set(AYRENDERER_TEST_Audit_SOURCES
     Test_AuditP5Invariants.cpp)
 
 set(AYRENDERER_TEST_Gpu_SOURCES
+    Test_ShadowHardeningGpu.cpp
+    Test_ShadowAreaGpu.cpp
+    Test_SsrAnalyticGpu.cpp
+    Test_GBufferPrecisionGpu.cpp
+    Test_LargeDeferredSceneGpu.cpp
+    Test_MaterialProgramGpu.cpp
     Test_PresentationIntegrationGpu.cpp
     Test_PreviewSceneGpu.cpp
     Test_EditorDebugGpu.cpp

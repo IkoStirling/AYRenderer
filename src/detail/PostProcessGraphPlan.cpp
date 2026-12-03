@@ -32,6 +32,10 @@ bgfx::TextureFormat::Enum toFgFormat(RenderPassResourceFormat format)
         return bgfx::TextureFormat::RGBA16F;
     case RenderPassResourceFormat::D24S8:
         return bgfx::TextureFormat::D24S8;
+    case RenderPassResourceFormat::R32F:
+        return bgfx::TextureFormat::R32F;
+    case RenderPassResourceFormat::RGBA32F:
+        return bgfx::TextureFormat::RGBA32F;
     case RenderPassResourceFormat::Unknown:
         break;
     }

@@ -25,7 +25,7 @@ struct ShadowSettings {
     // rate-limited diagnostics + L4's `kProbeLogLimit` for the
     // resolve-fail log; downstream consumers shouldn't see
     // stale FBO handles across the bump.
-    static constexpr const char* kPipelineBuildStamp = "v15-shadow-diag-bump";
+    static constexpr const char* kPipelineBuildStamp = "v16-shadow-r32f-depth";
     // §P4 L6 (2026-08-24) — bumped v6 → v7 to invalidate the
     // shader cache for ShadowCaster after the audit patches:
     // M2 env::get consolidation, M3 rate-limited acquire-fail

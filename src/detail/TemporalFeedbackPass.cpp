@@ -85,7 +85,7 @@ bool TemporalFeedbackPass::prepareFrame(BGFXAdapter& a,shader::ShaderResourcePoo
     }
     if(!_program.isValid()) {
         if(_retryFrames){--_retryFrames;invalidateHistory(ResourceInvalidationReason::PreparationFailed);invalidateFeedbackEntries(bb,_reason);return false;}
-        _program=pool.acquire(temporalFeedbackPhoskiaSource(),kTemporalFeedbackCacheKey);
+        _program = acquireProgramOwner(pool, [&] { return pool.acquire(temporalFeedbackPhoskiaSource(),kTemporalFeedbackCacheKey); });
         if(!_program.isValid()) {
             _retryFrames=120;invalidateHistory(ResourceInvalidationReason::PreparationFailed);invalidateFeedbackEntries(bb,_reason);
             rateLimitedEarlyReturn("TemporalFeedbackPass","shader unavailable; retaining presentation source");return false;

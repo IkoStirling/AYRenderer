@@ -145,7 +145,7 @@ TEST_CASE(shader_contract_keeps_model_and_coverage_independent)
     CHECK(gbuffer.find("property materialModel") != std::string::npos);
     CHECK(gbuffer.find("materialModel.x * 2.0 + materialAo")
           != std::string::npos);
-    CHECK(gbuffer.find("gbufferMaterial = vec4(materialEmissive, 1.0)")
+    CHECK(gbuffer.find("gbufferMaterial = vec4(materialEmissive, 1.0 - 0.25 * materialModel.y)")
           != std::string::npos);
 
     CHECK(lighting.find("let materialModel = floor(worldSample.a * 0.5")
@@ -153,6 +153,8 @@ TEST_CASE(shader_contract_keeps_model_and_coverage_independent)
     CHECK(lighting.find("worldSample.a - materialModel * 2.0")
           != std::string::npos);
     CHECK(lighting.find("let coverage = step(0.5, surface.a)")
+          != std::string::npos);
+    CHECK(lighting.find("let receiveShadow = step(0.875, surface.a)")
           != std::string::npos);
     CHECK(lighting.find("let isUnlit = step(0.5, materialModel)")
           != std::string::npos);

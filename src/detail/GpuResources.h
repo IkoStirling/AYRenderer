@@ -3,6 +3,8 @@
 #include "AYRenderer/RenderTypes.h"
 #include "AYRenderer/MeshSubmissionInfo.h"
 #include "AYShader/ShaderResource.h"
+#include "AYShader/ShaderProgramOwner.h"
+#include "detail/ProgramAcquireFailure.h"
 
 #include <bgfx/bgfx.h>
 
@@ -140,6 +142,12 @@ struct GpuMaterial {
     float alphaCutoff = 0.5f;
     bool  doubleSided = false;
     bool  premultipliedAlpha = false;
+
+    // The token is borrowed by synchronous draw helpers. Only this explicit
+    // pool lease protects its GPU version from another consumer's release/LRU.
+    ayt::shader::ShaderProgramOwner shaderOwner;
+    uint64_t lastShaderReloadAttempt = 0;
+    ProgramAcquireFailure shaderReloadFailure;
 };
 
 inline ayt::shader::TextureHandle toShaderTexture(bgfx::TextureHandle h)

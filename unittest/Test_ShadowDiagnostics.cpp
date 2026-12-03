@@ -2,6 +2,7 @@
 #include "AYRenderer/ShadowSettings.h"
 
 #include "AYTest.h"
+#include "ShaderIdentityExpectations.h"
 
 #include <string_view>
 
@@ -47,10 +48,10 @@ TEST_CASE(frame_stats_pod_defaults)
     CHECK(s.sampleReady == false);
 }
 
-TEST_CASE(build_stamp_is_phase6)
+TEST_CASE(build_stamp_identifies_r32f_shadow_depth)
 {
     CHECK(std::string_view(ShadowSettings::kPipelineBuildStamp)
-          == std::string_view("v15-shadow-diag-bump"));
+          == renderer_test::kShadowPipelineStamp);
 }
 
 TEST_SUITE_END

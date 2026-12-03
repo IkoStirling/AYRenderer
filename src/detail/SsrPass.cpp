@@ -44,7 +44,7 @@ uint32_t SsrPass::execute(PassExecContext& ctx) {
     if (!BGFXAdapter::isValid(input) || !BGFXAdapter::isValid(target)) return 0;
     auto output = adapter.getFboAttachment(target, 0);
     if (!BGFXAdapter::isValid(output) || input.idx == output.idx || !_geometry.ensure(adapter)) return 0;
-    if (!_program.isValid()) _program = ctx.pool.acquire(kSsrPhoskiaSource, kSsrCacheKey);
+    if (!_program.isValid()) _program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kSsrPhoskiaSource, kSsrCacheKey); });
     if (!_program.isValid()) return 0;
     auto texture = [&](const char* name, bgfx::TextureHandle handle) {
         auto b = _program.getTextureBinding(name);

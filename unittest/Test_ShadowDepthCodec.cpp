@@ -48,6 +48,12 @@ TEST_CASE(cleared_map_stays_lit)
     CHECK(lit > 0.99f);
 }
 
+TEST_CASE(valid_far_spot_depth_is_not_the_clear_sentinel)
+{
+    CHECK_FLOAT_EQ(ShadowDepthCodec::predictLitFactor(0.9998f, 0.9994f, 0.0001f), 0.0f, 0.0f);
+    CHECK_FLOAT_EQ(ShadowDepthCodec::predictLitFactor(0.9998f, 1.0f, 0.0001f), 1.0f, 0.0f);
+}
+
 TEST_CASE(legacy_encodeShadowDepth_alias_uses_ndc01)
 {
     CHECK(std::fabs(encodeShadowDepth(0.0314f) - 0.5157f) < 0.001f);

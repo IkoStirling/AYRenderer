@@ -13,6 +13,7 @@
 #include "detail/RasterConvention.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <unordered_map>
@@ -38,7 +39,7 @@ material MotionVector {
     uniform mat4 previousWorld
     uniform mat4 previousViewProjection
     // x = skinned draw, y = previous object/frame history is valid,
-    // z = transparent/reactive surface.
+    // z = transparent/reactive surface, w = perspective depth encoding.
     uniform vec4 motionParams
     uniform vec4 motionJitter
     vertex {
@@ -64,8 +65,16 @@ material MotionVector {
         // Derive on the rasterized primitive, before divergent control flow.
         // Unlike depth-texture derivatives, helper lanes do not mix another
         // object's depth into the surface's pixel footprint at silhouettes.
-        let previousDepth = previousClip.z / max(previousClip.w, 0.00001)
-        let previousDepthFootprint = min(fwidth(previousDepth), 1.0)
+        let previousNdcDepth = previousClip.z / max(previousClip.w, 0.00001)
+        let previousDepthFootprint = min(fwidth(previousNdcDepth), 1.0)
+        // Complement perspective depth before binary16 storage; orthographic
+        // depth retains its near-end precision. Sky remains a separate -1 code.
+        let previousDepth = mix(previousNdcDepth, 1.0 - previousNdcDepth, motionParams.w)
+        let depthScale = max(abs(previousDepth), 0.00000023841859331)
+        // sqrt(g)/(1+sqrt(g)) packs a recoverable primitive footprint over
+        // the full accepted NDC slope range without rounding tiny slopes to 0.
+        let relativeSlopeRoot = sqrt(previousDepthFootprint / depthScale)
+        let footprintCode = min(relativeSlopeRoot / (1.0 + relativeSlopeRoot), 0.9978)
         let currentNdc = currentClip.xy / max(abs(currentClip.w), 0.00001)
         let previousNdc = previousClip.xy / max(abs(previousClip.w), 0.00001)
         let currentUv = vec2(currentNdc.x * 0.5 + 0.5,
@@ -82,7 +91,10 @@ material MotionVector {
             let unjitteredCurrentUv = currentUv - motionJitter.xy
             let unjitteredPreviousUv = previousUv - motionJitter.zw
             velocity = unjitteredCurrentUv - unjitteredPreviousUv
-            valid = 1.0 + previousDepthFootprint
+            if (previousNdcDepth >= 0.0 && previousNdcDepth <= 1.0
+                && previousDepthFootprint < 0.05) {
+                valid = 1.0 + footprintCode
+            }
         }
         return vec4(velocity, previousDepth, valid)
     }
@@ -129,8 +141,16 @@ material MotionVectorCutout {
         in previousClip : tangent
         in vUv : texcoord
         // Must precede alpha discard so derivatives remain well-defined.
-        let previousDepth = previousClip.z / max(previousClip.w, 0.00001)
-        let previousDepthFootprint = min(fwidth(previousDepth), 1.0)
+        let previousNdcDepth = previousClip.z / max(previousClip.w, 0.00001)
+        let previousDepthFootprint = min(fwidth(previousNdcDepth), 1.0)
+        // Complement perspective depth before binary16 storage; orthographic
+        // depth retains its near-end precision. Sky remains a separate -1 code.
+        let previousDepth = mix(previousNdcDepth, 1.0 - previousNdcDepth, motionParams.w)
+        let depthScale = max(abs(previousDepth), 0.00000023841859331)
+        // sqrt(g)/(1+sqrt(g)) packs a recoverable primitive footprint over
+        // the full accepted NDC slope range without rounding tiny slopes to 0.
+        let relativeSlopeRoot = sqrt(previousDepthFootprint / depthScale)
+        let footprintCode = min(relativeSlopeRoot / (1.0 + relativeSlopeRoot), 0.9978)
         let materialUv = vUv * uvTransform.xy + uvTransform.zw
         let albedo = sample(albedoMap, materialUv) * baseColor
         let opacitySample = sample(opacityMap, materialUv)
@@ -157,20 +177,27 @@ material MotionVectorCutout {
             let unjitteredCurrentUv = currentUv - motionJitter.xy
             let unjitteredPreviousUv = previousUv - motionJitter.zw
             velocity = unjitteredCurrentUv - unjitteredPreviousUv
-            valid = 1.0 + previousDepthFootprint
+            // Transparent history intentionally has no opaque depth layer.
+            // Preserve its old clip-W/velocity validity and +2 reactive flag.
+            if (reactive > 0.5) { valid = 2.0 }
+            if (previousNdcDepth >= 0.0 && previousNdcDepth <= 1.0
+                && previousDepthFootprint < 0.05) {
+                valid = 1.0 + footprintCode
+            }
         }
-        // Reactive is packed as a +2 flag. The lower [0,2) range retains the
-        // existing valid + previous-depth-footprint contract, including zero
-        // for a new object whose velocity must not be consumed.
+        // Reactive remains +2; zero still means no previous object history.
+        // An opaque-usable lower code is 1+sqrt(g)/(1+sqrt(g)). Lower code 2
+        // preserves reactive velocity while excluding invalid depth/gradient
+        // from a neighboring opaque pixel's dilation selection.
         return vec4(velocity, previousDepth, valid + reactive * 2.0)
     }
 }
 )";
 
 constexpr const char* kMotionVectorCacheKey =
-    "motion_vector_phoskia_rgba16f_depth_footprint_v7_reactive";
+    "motion_vector_phoskia_rgba16f_complement_footprint_v9";
 constexpr const char* kMotionVectorCutoutCacheKey =
-    "motion_vector_phoskia_rgba16f_depth_footprint_cutout_v8_surface_uv";
+    "motion_vector_phoskia_rgba16f_complement_footprint_cutout_v10";
 
 struct CommitKey final {
     uint64_t objectId = 0;
@@ -408,6 +435,7 @@ void MotionVectorPass::invalidateHistory() noexcept
     _previousJitterX = 0.0f;
     _previousJitterY = 0.0f;
     _hasPreviousFrame = false;
+    _previousDepthPerspective = false;
     _producedThisFrame = false;
 }
 
@@ -419,23 +447,23 @@ bool MotionVectorPass::programsReady() const noexcept
 
 void MotionVectorPass::ensurePrograms(ayt::shader::ShaderResourcePool& pool)
 {
-    if (!_opaqueProgram.isValid() && !_opaqueAcquireFailed) {
-        _opaqueProgram = pool.acquire(
-            kMotionVectorPhoskiaSource, kMotionVectorCacheKey);
-        _opaqueAcquireFailed = !_opaqueProgram.isValid();
-        if (_opaqueAcquireFailed) {
+    if (!_opaqueProgram.isValid() && !_opaqueAcquireFailed.blocked(pool)) {
+        _opaqueProgram = acquireProgramOwner(pool, [&] { return pool.acquire(
+            kMotionVectorPhoskiaSource, kMotionVectorCacheKey); });
+        if (!_opaqueProgram.isValid()) _opaqueAcquireFailed.record(pool); else _opaqueAcquireFailed.reset();
+        if (_opaqueAcquireFailed.blocked(pool)) {
             std::fprintf(stderr, "[MotionVectorPass] opaque shader acquire failed\n");
             for (const std::string& error : pool.lastCompileErrors()) {
                 std::fprintf(stderr, "[MotionVectorPass]   %s\n", error.c_str());
             }
         }
     }
-    if (!_cutoutProgram.isValid() && !_cutoutAcquireFailed) {
-        _cutoutProgram = pool.acquire(
+    if (!_cutoutProgram.isValid() && !_cutoutAcquireFailed.blocked(pool)) {
+        _cutoutProgram = acquireProgramOwner(pool, [&] { return pool.acquire(
             kMotionVectorCutoutPhoskiaSource,
-            kMotionVectorCutoutCacheKey);
-        _cutoutAcquireFailed = !_cutoutProgram.isValid();
-        if (_cutoutAcquireFailed) {
+            kMotionVectorCutoutCacheKey); });
+        if (!_cutoutProgram.isValid()) _cutoutAcquireFailed.record(pool); else _cutoutAcquireFailed.reset();
+        if (_cutoutAcquireFailed.blocked(pool)) {
             std::fprintf(stderr, "[MotionVectorPass] cutout shader acquire failed\n");
             for (const std::string& error : pool.lastCompileErrors()) {
                 std::fprintf(stderr, "[MotionVectorPass]   %s\n", error.c_str());
@@ -526,6 +554,13 @@ uint32_t MotionVectorPass::execute(PassExecContext& ctx)
         return 0u;
     }
 
+    const bool currentDepthPerspective = std::abs(ctx.frame.projection(3, 3)) < 1.0e-5f
+        && std::abs(ctx.frame.projection(3, 2)) > 1.0e-5f;
+    // Independent motion consumers must not bridge an encoding switch even
+    // when no TAAPass is present to invalidate its own color history.
+    if (_hasPreviousFrame && currentDepthPerspective != _previousDepthPerspective) {
+        invalidateHistory();
+    }
     ++_frameSerial;
     const ayt::math::Float4x4 currentViewProjection =
         ctx.frame.projection * ctx.frame.view;
@@ -636,7 +671,8 @@ uint32_t MotionVectorPass::execute(PassExecContext& ctx)
         const float motionParams[4] = {
             currentSkinned ? 1.0f : 0.0f,
             historyValid ? 1.0f : 0.0f,
-            motionItem.reactive ? 1.0f : 0.0f, 0.0f,
+            motionItem.reactive ? 1.0f : 0.0f,
+            currentDepthPerspective ? 1.0f : 0.0f,
         };
         program.setUniform(program.getUniformBinding("motionParams"),
                            motionParams, sizeof(motionParams));
@@ -711,6 +747,7 @@ uint32_t MotionVectorPass::execute(PassExecContext& ctx)
         : 0u;
     _history.pruneBefore(oldestFrame);
     _previousViewProjection = currentViewProjection;
+    _previousDepthPerspective = currentDepthPerspective;
     _previousJitterX = _currentJitterX;
     _previousJitterY = _currentJitterY;
     _hasPreviousFrame = true;
@@ -760,8 +797,8 @@ void MotionVectorPass::destroyResources(BGFXAdapter& adapter)
     destroyTarget(adapter);
     _opaqueProgram.reset();
     _cutoutProgram.reset();
-    _opaqueAcquireFailed = false;
-    _cutoutAcquireFailed = false;
+    _opaqueAcquireFailed.reset();
+    _cutoutAcquireFailed.reset();
     _firstDispatchLogged = false;
     invalidateHistory();
 }

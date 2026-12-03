@@ -316,23 +316,28 @@ void BloomBlurPass::ensurePrograms(shader::ShaderResourcePool& pool)
         || s_upsampleKey != ayt::render::kBloomPyramidUpsampleCacheKey) {
         _downsampleProgram.reset();
         _upsampleProgram.reset();
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         s_downsampleKey = ayt::render::kBloomPyramidDownsampleCacheKey;
         s_upsampleKey = ayt::render::kBloomPyramidUpsampleCacheKey;
     }
 
     if ((_downsampleProgram.isValid() && _upsampleProgram.isValid())
-        || _programAcquireFailed) {
+        || _programAcquireFailed.blocked(pool)) {
         return;
     }
-    ayt::shader::ShaderResource downsample =
-        pool.acquire(ayt::render::kBloomPyramidDownsamplePhoskiaSource,
-                     ayt::render::kBloomPyramidDownsampleCacheKey);
-    ayt::shader::ShaderResource upsample =
-        pool.acquire(ayt::render::kBloomPyramidUpsamplePhoskiaSource,
-                     ayt::render::kBloomPyramidUpsampleCacheKey);
-    if (!downsample.isValid() || !upsample.isValid()) {
-        _programAcquireFailed = true;
+    if (!_downsampleProgram.isValid()) {
+        _downsampleProgram = acquireProgramOwner(pool, [&] { return pool.acquire(ayt::render::kBloomPyramidDownsamplePhoskiaSource,
+                         ayt::render::kBloomPyramidDownsampleCacheKey); });
+    }
+    // Preserve a completed stage while capacity is exhausted. Releasing it
+    // here would make our own next collection look like newly freed capacity
+    // and retry the same failing two-program transaction every frame.
+    if (_downsampleProgram.isValid() && !_upsampleProgram.isValid()) {
+        _upsampleProgram = acquireProgramOwner(pool, [&] { return pool.acquire(ayt::render::kBloomPyramidUpsamplePhoskiaSource,
+                         ayt::render::kBloomPyramidUpsampleCacheKey); });
+    }
+    if (!_downsampleProgram.isValid() || !_upsampleProgram.isValid()) {
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[BloomBlurPass] Phoskia acquire failed; "
                      "bloom pyramid will skip.\n");
@@ -341,8 +346,7 @@ void BloomBlurPass::ensurePrograms(shader::ShaderResourcePool& pool)
         }
         return;
     }
-    _downsampleProgram = std::move(downsample);
-    _upsampleProgram = std::move(upsample);
+    _programAcquireFailed.reset();
     _uDownsampleTexelSize =
         _downsampleProgram.getUniformBinding("sourceTexelSize");
     _tDownsampleSource = _downsampleProgram.getTextureBinding("source");
@@ -377,7 +381,7 @@ void BloomBlurPass::destroyResources(BGFXAdapter& adapter)
     _uBloomCombine = ayt::shader::InvalidBinding;
     _tLowSource = ayt::shader::InvalidBinding;
     _tHighSource = ayt::shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
     _producedThisFrame = false;
     _sourceRt = bgfx::TextureHandle{BGFX_INVALID_HANDLE};
     _pingRt   = bgfx::TextureHandle{BGFX_INVALID_HANDLE};

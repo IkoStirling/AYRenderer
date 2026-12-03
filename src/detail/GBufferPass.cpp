@@ -24,15 +24,15 @@ namespace ayt::render::detail
 // ShadowMapResources.h:55). Pointer-equal comparison; callers MUST
 // pass this exact literal. Bumping requires a string change here AND
 // a re-ensure (next execute() will rebuild the FBO).
-// Stamp bump forces GBuffer FBO rebuild after RT2 format changes
-// (RGBA8 motion → RGBA16F worldPos). Pointer-equal compare in ensure().
+// Stamp bump rebuilds RT2 absolute world position and RT3 HDR emissive
+// attachments. Pointer-equal compare in ensure().
 static constexpr const char* kGBufferBuildStamp =
-    "material-contract-v3-model-coverage-split";
+    "material-contract-v4-world32-hdr-emissive";
 
 // §P5 B5.5 / deferred-shadow contract (2026-07-23):
 //   RT0 albedo+metallic RGBA8 / RT1 normal+roughness RGBA8 /
-//   RT2 worldPos+(AO+material-model) RGBA16F /
-//   RT3 emissive+coverage RGBA8 / depth D24S8.
+//   RT2 worldPos+(AO+material-model) RGBA32F /
+//   RT3 HDR emissive+coverage RGBA16F / depth D24S8.
 //   Motion NDC encoding is deferred until a dedicated RT exists —
 //   writing motion into RGBA8 RT2 previously broke shadows (Lighting
 //   projected [0,1] junk as worldPos).
@@ -133,18 +133,18 @@ material GBufferFill {
         gbufferAlbedo = vec4(albedo.rgb, materialMetallic)
         gbufferNormal = vec4(n * 0.5 + vec3(0.5, 0.5, 0.5), materialRoughness)
         gbufferWorldPosition = vec4(worldPos, packedAoModel)
-        gbufferMaterial = vec4(materialEmissive, 1.0)
+        gbufferMaterial = vec4(materialEmissive, 1.0 - 0.25 * materialModel.y)
     }
 }
 )";
 
-// Cache key: worldPos in RT2 (RGBA16F FBO) for deferred shadow PCF.
+// Cache key: absolute worldPos in RT2 for deferred shadow PCF.
 static constexpr const char* kGBufferCacheKey =
-    "gbuffer_fill_v17_surface_controls";
+    "gbuffer_fill_v18_receive_shadow";
 static constexpr const char* kWorldLit2DGBufferCacheKey =
-    "gbuffer_world_lit_2d_cutout_v2_tilemap_uv";
+    "gbuffer_world_lit_2d_cutout_v3_receive_shadow";
 static constexpr const char* kGBufferAlphaCutoutCacheKey =
-    "gbuffer_fill_v17_alpha_surface_controls";
+    "gbuffer_fill_v18_alpha_receive_shadow";
 
 // WorldLit2D is a geometry substage of the existing GBuffer producer. The
 // shared unit quad only carries position+UV, so this program derives its
@@ -256,7 +256,7 @@ material WorldLit2DGBufferFill {
         gbufferAlbedo = vec4(albedo.rgb, materialMetallic)
         gbufferNormal = vec4(n * 0.5 + vec3(0.5, 0.5, 0.5), materialRoughness)
         gbufferWorldPosition = vec4(worldPos, packedAoModel)
-        gbufferMaterial = vec4(materialEmissive, 1.0)
+        gbufferMaterial = vec4(materialEmissive, 1.0 - 0.25 * materialModel.y)
     }
 }
 )";
@@ -372,7 +372,7 @@ void main()
     gl_FragData[0] = vec4(albedo.rgb, materialMetallic);
     gl_FragData[1] = vec4(n * 0.5 + vec3(0.5, 0.5, 0.5), materialRoughness);
     gl_FragData[2] = vec4(v_position, packedAoModel);
-    gl_FragData[3] = vec4(materialEmissive, 1.0);
+    gl_FragData[3] = vec4(materialEmissive, 1.0 - 0.25 * materialModel.y);
 }
 )";
 
@@ -396,23 +396,22 @@ void GBufferPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
         _program.reset();
         _alphaCutoutProgram.reset();
         _worldLit2DProgram.reset();
-        _acquireFailed = false;
-        _alphaCutoutAcquireFailed = false;
-        _worldLit2DAcquireFailed = false;
+        _acquireFailed.reset();
+        _alphaCutoutAcquireFailed.reset();
+        _worldLit2DAcquireFailed.reset();
         s_acquiredCacheKey = kGBufferCacheKey;
         s_acquiredWorldLit2DCacheKey = kWorldLit2DGBufferCacheKey;
     } else if (s_acquiredWorldLit2DCacheKey
                != kWorldLit2DGBufferCacheKey) {
         _worldLit2DProgram.reset();
-        _worldLit2DAcquireFailed = false;
+        _worldLit2DAcquireFailed.reset();
         s_acquiredWorldLit2DCacheKey = kWorldLit2DGBufferCacheKey;
     }
 
-    if (!_program.isValid() && !_acquireFailed) {
-        ayt::shader::ShaderResource acquired =
-            pool.acquire(kGBufferPhoskiaSource, kGBufferCacheKey);
+    if (!_program.isValid() && !_acquireFailed.blocked(pool)) {
+        OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(kGBufferPhoskiaSource, kGBufferCacheKey); }));
         if (!acquired.isValid()) {
-            _acquireFailed = true;
+            _acquireFailed.record(pool);
             std::fprintf(stderr,
                          "[GBufferPass] acquire failed; GBuffer fill pass will "
                          "run as no-op (no GPU draw). Errors:\n");
@@ -423,7 +422,7 @@ void GBufferPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
             std::fprintf(stderr,
                          "[GBufferPass] program ready via Phoskia (cacheKey=%s)\n",
                          kGBufferCacheKey);
-            _program = acquired;
+            _program = std::move(acquired);
         }
     }
 
@@ -434,14 +433,14 @@ void GBufferPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
         return;
     }
 
-    if (!_alphaCutoutProgram.isValid() && !_alphaCutoutAcquireFailed) {
-        ayt::shader::ShaderResource acquired = pool.acquireFromBgfxSc(
+    if (!_alphaCutoutProgram.isValid() && !_alphaCutoutAcquireFailed.blocked(pool)) {
+        OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
             kGBufferAlphaCutoutVertexSc,
             kGBufferAlphaCutoutFragmentSc,
             kGBufferAlphaCutoutVaryingSc,
-            kGBufferAlphaCutoutCacheKey);
+            kGBufferAlphaCutoutCacheKey); }));
         if (!acquired.isValid()) {
-            _alphaCutoutAcquireFailed = true;
+            _alphaCutoutAcquireFailed.record(pool);
             std::fprintf(stderr,
                          "[GBufferPass] alpha-cutout program acquire failed; "
                          "alpha-cutout draws will be skipped. Errors:\n");
@@ -452,15 +451,15 @@ void GBufferPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
             std::fprintf(stderr,
                          "[GBufferPass] alpha-cutout program ready (cacheKey=%s)\n",
                          kGBufferAlphaCutoutCacheKey);
-            _alphaCutoutProgram = acquired;
+            _alphaCutoutProgram = std::move(acquired);
         }
     }
 
-    if (!_worldLit2DProgram.isValid() && !_worldLit2DAcquireFailed) {
-        ayt::shader::ShaderResource acquired = pool.acquire(
-            kWorldLit2DGBufferPhoskiaSource, kWorldLit2DGBufferCacheKey);
+    if (!_worldLit2DProgram.isValid() && !_worldLit2DAcquireFailed.blocked(pool)) {
+        OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(
+            kWorldLit2DGBufferPhoskiaSource, kWorldLit2DGBufferCacheKey); }));
         if (!acquired.isValid()) {
-            _worldLit2DAcquireFailed = true;
+            _worldLit2DAcquireFailed.record(pool);
             std::fprintf(stderr,
                          "[GBufferPass] WorldLit2D program acquire failed; "
                          "WorldLit2D draws will be skipped. Errors:\n");
@@ -468,7 +467,7 @@ void GBufferPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
                 std::fprintf(stderr, "[GBufferPass]   %s\n", err.c_str());
             }
         } else {
-            _worldLit2DProgram = acquired;
+            _worldLit2DProgram = std::move(acquired);
         }
     }
 }
@@ -648,11 +647,11 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
             const auto limit = ctx.adapter.availableInstances(256, sizeof(RigidInstanceData));
             if (limit >= 2 && collectRigidInstances(drawLists.gbufferOpaque,
                 itemIndex, mesh, limit, instanceData) >= 2) {
-                if (!_instancedProgram.isValid() && !_instancedAcquireFailed) {
-                    _instancedProgram = ctx.pool.acquire(
-                        rigidInstancedSource(kGBufferPhoskiaSource), "gbuffer-rigid-instances-v1");
-                    _instancedAcquireFailed = !_instancedProgram.isValid();
-                    if (_instancedAcquireFailed) {
+                if (!_instancedProgram.isValid() && !_instancedAcquireFailed.blocked(ctx.pool)) {
+                    _instancedProgram = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(
+                        rigidInstancedSource(kGBufferPhoskiaSource), "gbuffer-rigid-instances-v1"); });
+                    if (!_instancedProgram.isValid()) _instancedAcquireFailed.record(ctx.pool); else _instancedAcquireFailed.reset();
+                    if (_instancedAcquireFailed.blocked(ctx.pool)) {
                         std::fprintf(stderr, "[GBufferPass] instancing compile failed; using individual draws\n");
                     }
                 }
@@ -768,7 +767,7 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
         if (materialModelBinding != shader::InvalidBinding) {
             const float model[4] = {
                 static_cast<float>(static_cast<uint8_t>(material.materialModel)),
-                0.0f, 0.0f, 0.0f
+                receivesShadow(item.shadowFlags) ? 0.0f : 1.0f, 0.0f, 0.0f
             };
             drawProgram.setUniform(materialModelBinding, model, sizeof(model));
         }
@@ -823,6 +822,15 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
         // Imported .aymat uses baseColorTexture / diffuse; GBufferFill
         // only declares albedoMap — alias those names so characters
         // are not forced to solid white.
+        // Track the actual shader destination, including every accepted alias.
+        // A non-albedo sampler must never suppress the default albedo binding.
+        const auto albedoBinding = drawProgram.getTextureBinding("albedoMap");
+        const auto opacityBinding = drawProgram.getTextureBinding("opacityMap");
+        const auto normalBinding = drawProgram.getTextureBinding("normalMap");
+        const auto metallicBinding = drawProgram.getTextureBinding("metallicMap");
+        const auto roughnessBinding = drawProgram.getTextureBinding("roughnessMap");
+        const auto aoBinding = drawProgram.getTextureBinding("aoMap");
+        const auto emissiveMapBinding = drawProgram.getTextureBinding("emissiveMap");
         bool albedoBound = false;
         bool opacityBound = false;
         bool normalBound = false;
@@ -880,21 +888,19 @@ uint32_t GBufferPass::execute(PassExecContext& ctx)
                                    toShaderTexture(texIt->second.handle), slot.samplerFlags);
             if (worldLit2D && binding == drawProgram.getTextureBinding("albedoMap"))
                 upload2DAtlasTexelSize(drawProgram, texIt->second.width, texIt->second.height);
-            if (slot.name == "opacityTexture") {
+            if (binding == opacityBinding) {
                 opacityBound = true;
-            } else if (slot.name == "normalTexture"
-                       || slot.name == "normalCameraTexture"
-                       || slot.name == "normalMap") {
+            } else if (binding == normalBinding) {
                 normalBound = true;
-            } else if (slot.name == "metallicTexture") {
+            } else if (binding == metallicBinding) {
                 metallicBound = true;
-            } else if (slot.name == "roughnessTexture" || slot.name == "roughnessMap") {
+            } else if (binding == roughnessBinding) {
                 roughnessBound = true;
-            } else if (slot.name == "aoTexture") {
+            } else if (binding == aoBinding) {
                 aoBound = true;
-            } else if (slot.name == "emissiveTexture" || slot.name == "emissiveMap") {
+            } else if (binding == emissiveMapBinding) {
                 emissiveBound = true;
-            } else {
+            } else if (binding == albedoBinding) {
                 albedoBound = true;
             }
         }
@@ -1019,12 +1025,12 @@ void GBufferPass::destroyResources(BGFXAdapter& adapter)
     _producedThisFrame = false;
     _program.reset();
     _instancedProgram.reset();
-    _instancedAcquireFailed = false;
+    _instancedAcquireFailed.reset();
     _alphaCutoutProgram.reset();
     _worldLit2DProgram.reset();
-    _acquireFailed = false;
-    _alphaCutoutAcquireFailed = false;
-    _worldLit2DAcquireFailed = false;
+    _acquireFailed.reset();
+    _alphaCutoutAcquireFailed.reset();
+    _worldLit2DAcquireFailed.reset();
     if (bgfx::isValid(_gbufferFbo)) {
         adapter.destroy(_gbufferFbo);
         _gbufferFbo = bgfx::FrameBufferHandle{BGFX_INVALID_HANDLE};

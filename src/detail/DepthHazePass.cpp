@@ -187,17 +187,17 @@ void DepthHazePass::ensureProgram(shader::ShaderResourcePool& pool)
     static const char* s_acquiredCacheKey = nullptr;
     if (s_acquiredCacheKey != ayt::render::kDepthHazeCacheKey) {
         _program.reset();
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         s_acquiredCacheKey = ayt::render::kDepthHazeCacheKey;
     }
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
-    ayt::shader::ShaderResource acquired = pool.acquire(
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(
         ayt::render::kDepthHazePhoskiaSource,
-        ayt::render::kDepthHazeCacheKey);
+        ayt::render::kDepthHazeCacheKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[DepthHazePass] shader acquire failed; pass skipped\n");
         for (const std::string& error : pool.lastCompileErrors()) {
@@ -205,7 +205,7 @@ void DepthHazePass::ensureProgram(shader::ShaderResourcePool& pool)
         }
         return;
     }
-    _program = acquired;
+    _program = std::move(acquired);
     _uHazeDensity = _program.getUniformBinding("hazeDensity");
     _uHazeStrength = _program.getUniformBinding("hazeStrength");
     _uHazeColor = _program.getUniformBinding("hazeColor");
@@ -234,7 +234,7 @@ void DepthHazePass::destroyResources(BGFXAdapter& adapter)
     _tSceneColor = shader::InvalidBinding;
     _tWorldPosition = shader::InvalidBinding;
     _tGeometryCoverage = shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
 }
 
 } // namespace ayt::render::detail

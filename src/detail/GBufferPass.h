@@ -1,10 +1,13 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // Deferred geometry producer. Owns a four-color MRT plus depth:
 //   RT0 RGBA8   albedo.rgb, metallic.a
 //   RT1 RGBA8   encoded world normal.rgb, roughness.a
-//   RT2 RGBA16F world position.xyz, packed(AO, material model).a
-//   RT3 RGBA8   emissive.rgb, independent geometry coverage.a
+//   RT2 RGBA32F world position.xyz, packed(AO, material model).a
+//   RT3 RGBA16F HDR emissive.rgb, independent geometry coverage.a
 //   D24S8       opaque/cutout depth
 // Production consumers resolve one coherent attachment set through the
 // renderer resource blackboard. Direct pass tests retain the legacy
@@ -162,18 +165,18 @@ private:
 
     // §P5 B4b (2026-07-22) �?Phoskia GBuffer VS/FS program handle
     // (mirror ShadowCaster::_program).
-    ayt::shader::ShaderResource _program;
-    ayt::shader::ShaderResource _instancedProgram;
-    bool _instancedAcquireFailed = false;
+    OwnedProgram _program;
+    OwnedProgram _instancedProgram;
+    ProgramAcquireFailure _instancedAcquireFailed;
     // Imported 3D cutouts retain their existing raw .sc compatibility
     // sibling. WorldLit2D uses the current Phoskia fragment-discard path.
-    ayt::shader::ShaderResource _alphaCutoutProgram;
+    OwnedProgram _alphaCutoutProgram;
     // Position+UV-only program for WorldLit2D quads. It derives the local
     // +Z normal/+X tangent instead of requiring a 3D mesh vertex layout.
-    ayt::shader::ShaderResource _worldLit2DProgram;
-    bool _acquireFailed = false;
-    bool _alphaCutoutAcquireFailed = false;
-    bool _worldLit2DAcquireFailed = false;
+    OwnedProgram _worldLit2DProgram;
+    ProgramAcquireFailure _acquireFailed;
+    ProgramAcquireFailure _alphaCutoutAcquireFailed;
+    ProgramAcquireFailure _worldLit2DAcquireFailed;
     bool _producedThisFrame = false;
 
     // Previous-frame cache reserved for a future dedicated velocity target.

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 #include "detail/PassExecContext.h"
 #include "detail/RenderPass.h"
 
@@ -109,13 +112,13 @@ private:
     void destroySelectionOutline2DGeometry(BGFXAdapter& adapter);
 
     bool _orientationAxisEnabled = false;
-    bool _axisProgramAcquireFailed = false;
+    ProgramAcquireFailure _axisProgramAcquireFailed;
     bgfx::VertexBufferHandle _axisVertexBuffer = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle  _axisIndexBuffer  = BGFX_INVALID_HANDLE;
     uint32_t _axisArrowIndexCount = 0;
     uint32_t _axisLabelIndexStart = 0;
     uint32_t _axisLabelIndexCount = 0;
-    ayt::shader::ShaderResource _axisProgram;
+    OwnedProgram _axisProgram;
 
     EditorTransformGizmoState _transformGizmo{};
     EditorTransformGizmoMode _builtGizmoMode =

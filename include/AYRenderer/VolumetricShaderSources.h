@@ -2,7 +2,7 @@
 #include "AYRenderer/PerformanceShaderSources.h"
 #include "AYRenderer/VolumetricDensityShader.h"
 namespace ayt::render {
-inline constexpr char kVolumetricCacheKey[]="volumetric_v16_density_grid";
+inline constexpr char kVolumetricCacheKey[]="volumetric_v18_shadow_area_exact_clear";
 inline const std::string kVolumetricPhoskiaOwned=std::string(kPerformancePatternSource)+kVolumetricDensityFunctions+R"PHOSKIA(
 material Volumetric {
  texture2d sceneColor
@@ -194,12 +194,12 @@ material Volumetric {
      let blockerSum=0.0;let blockers=0.0
      let centerDepth=sampleLod(shadowAtlas,shadowUv,0.0).r
      let centerDistance=performanceShadowDistance(centerDepth,fogShadowArea)
-     if(centerDepth<0.999999 && centerDistance+fogShadowAreaOptions.z<receiver){blockerSum=centerDistance;blockers=1.0}
+     if(centerDepth<1.0 && centerDistance+fogShadowAreaOptions.z<receiver){blockerSum=centerDistance;blockers=1.0}
      for(blockerTap in range(int(fogShadowAreaOptions.x),16)){
       let tap=clamp(shadowUv+performanceShadowOffset(blockerTap,fogShadowAreaOptions.x)*search,rect.xy+edge,rect.zw-edge)
       let depth=sampleLod(shadowAtlas,tap,0.0).r
       let distance=performanceShadowDistance(depth,fogShadowArea)
-      if(depth<0.999999 && distance+fogShadowAreaOptions.z<receiver){blockerSum=blockerSum+distance;blockers=blockers+1.0}
+      if(depth<1.0 && distance+fogShadowAreaOptions.z<receiver){blockerSum=blockerSum+distance;blockers=blockers+1.0}
      }
      visibility=1.0
      if(blockers>0.5){
@@ -212,13 +212,13 @@ material Volumetric {
        let tap=clamp(shadowUv+performanceShadowOffset(filterTap,fogShadowAreaOptions.x)*radius,rect.xy+edge,rect.zw-edge)
        let depth=sampleLod(shadowAtlas,tap,0.0).r
        let distance=performanceShadowDistance(depth,fogShadowArea)
-       soft=soft+max(step(receiver-fogShadowAreaOptions.z,distance),step(0.999999,depth))
+       soft=soft+max(step(receiver-fogShadowAreaOptions.z,distance),step(1.0,depth))
       }
       visibility=soft/fogShadowAreaOptions.x
      }
     } else if(fogPatternOptics.z<0.001){
       let depth=sampleLod(shadowAtlas,shadowUv,0.0).r
-      visibility=max(1.0-step(depth+fogShadowParams.z,ref),step(0.999,depth))
+      visibility=max(1.0-step(depth+fogShadowParams.z,ref),step(1.0,depth))
      } else {
       let radius=fogPatternOptics.z*fogPatternOptics.w
       let edge=vec2(fogPatternOptics.w*0.5)
@@ -229,7 +229,7 @@ material Volumetric {
        if(j>=2){oy=1.0}
        let tap=clamp(shadowUv+vec2(ox,oy)*radius,rect.xy+edge,rect.zw-edge)
        let depth=sampleLod(shadowAtlas,tap,0.0).r
-       soft=soft+max(1.0-step(depth+fogShadowParams.z,ref),step(0.999,depth))
+       soft=soft+max(1.0-step(depth+fogShadowParams.z,ref),step(1.0,depth))
       }
       visibility=soft*0.25
      }

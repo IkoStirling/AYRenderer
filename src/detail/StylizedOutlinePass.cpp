@@ -48,7 +48,7 @@ uint32_t StylizedOutlinePass::execute(PassExecContext& ctx) {
     if(!_geometry.ensure(a))return 0;
     if(!_program.isValid()) {
         if(_retryFrames){--_retryFrames;return 0;}
-        _program=ctx.pool.acquire(kStylizedOutlinePhoskiaSource,kStylizedOutlineCacheKey);
+        _program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kStylizedOutlinePhoskiaSource,kStylizedOutlineCacheKey); });
         if(!_program.isValid()){_retryFrames=120;return 0;}
     }
     bool ready=true;

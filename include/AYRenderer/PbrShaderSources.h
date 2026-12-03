@@ -187,10 +187,7 @@ material PBR {
                            * step(0.0, localUv0.x) * step(localUv0.x, 1.0)
                            * step(0.0, localUv0.y) * step(localUv0.y, 1.0)
                            * step(0.0, refDepth0) * step(refDepth0, 1.0)
-        let slotBias0 = shadowBiases[0].x
-                         * step(0.0001, shadowBiases[0].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[0].x))
+        let slotBias0 = mix(shadowBias.x, shadowBiases[0].x, 1.0 - step(shadowBiases[0].x, 0.0))
         let depth0a = sample(shadowMap,
             safeUv0 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth0b = sample(shadowMap,
@@ -201,15 +198,15 @@ material PBR {
             safeUv0 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth0e = sample(shadowMap, safeUv0).x
         let lit0a = max(1.0 - step(depth0a + slotBias0, refDepth0),
-                           step(0.999, depth0a))
+                           step(1.0, depth0a))
         let lit0b = max(1.0 - step(depth0b + slotBias0, refDepth0),
-                           step(0.999, depth0b))
+                           step(1.0, depth0b))
         let lit0c = max(1.0 - step(depth0c + slotBias0, refDepth0),
-                           step(0.999, depth0c))
+                           step(1.0, depth0c))
         let lit0d = max(1.0 - step(depth0d + slotBias0, refDepth0),
-                           step(0.999, depth0d))
+                           step(1.0, depth0d))
         let lit0e = max(1.0 - step(depth0e + slotBias0, refDepth0),
-                           step(0.999, depth0e))
+                           step(1.0, depth0e))
         let softShadow0 = (lit0a + lit0b + lit0c + lit0d) * 0.25
         let sampledShadow0 = mix(lit0e, softShadow0, shadowPcf.x)
         let shadow0 = mix(
@@ -281,10 +278,7 @@ material PBR {
                            * step(0.0, localUv1.x) * step(localUv1.x, 1.0)
                            * step(0.0, localUv1.y) * step(localUv1.y, 1.0)
                            * step(0.0, refDepth1) * step(refDepth1, 1.0)
-        let slotBias1 = shadowBiases[1].x
-                         * step(0.0001, shadowBiases[1].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[1].x))
+        let slotBias1 = mix(shadowBias.x, shadowBiases[1].x, 1.0 - step(shadowBiases[1].x, 0.0))
         let depth1a = sample(shadowMap,
             safeUv1 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth1b = sample(shadowMap,
@@ -295,15 +289,15 @@ material PBR {
             safeUv1 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth1e = sample(shadowMap, safeUv1).x
         let lit1a = max(1.0 - step(depth1a + slotBias1, refDepth1),
-                           step(0.999, depth1a))
+                           step(1.0, depth1a))
         let lit1b = max(1.0 - step(depth1b + slotBias1, refDepth1),
-                           step(0.999, depth1b))
+                           step(1.0, depth1b))
         let lit1c = max(1.0 - step(depth1c + slotBias1, refDepth1),
-                           step(0.999, depth1c))
+                           step(1.0, depth1c))
         let lit1d = max(1.0 - step(depth1d + slotBias1, refDepth1),
-                           step(0.999, depth1d))
+                           step(1.0, depth1d))
         let lit1e = max(1.0 - step(depth1e + slotBias1, refDepth1),
-                           step(0.999, depth1e))
+                           step(1.0, depth1e))
         let softShadow1 = (lit1a + lit1b + lit1c + lit1d) * 0.25
         let sampledShadow1 = mix(lit1e, softShadow1, shadowPcf.x)
         let shadow1 = mix(
@@ -375,10 +369,7 @@ material PBR {
                            * step(0.0, localUv2.x) * step(localUv2.x, 1.0)
                            * step(0.0, localUv2.y) * step(localUv2.y, 1.0)
                            * step(0.0, refDepth2) * step(refDepth2, 1.0)
-        let slotBias2 = shadowBiases[2].x
-                         * step(0.0001, shadowBiases[2].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[2].x))
+        let slotBias2 = mix(shadowBias.x, shadowBiases[2].x, 1.0 - step(shadowBiases[2].x, 0.0))
         let depth2a = sample(shadowMap,
             safeUv2 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth2b = sample(shadowMap,
@@ -389,15 +380,15 @@ material PBR {
             safeUv2 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth2e = sample(shadowMap, safeUv2).x
         let lit2a = max(1.0 - step(depth2a + slotBias2, refDepth2),
-                           step(0.999, depth2a))
+                           step(1.0, depth2a))
         let lit2b = max(1.0 - step(depth2b + slotBias2, refDepth2),
-                           step(0.999, depth2b))
+                           step(1.0, depth2b))
         let lit2c = max(1.0 - step(depth2c + slotBias2, refDepth2),
-                           step(0.999, depth2c))
+                           step(1.0, depth2c))
         let lit2d = max(1.0 - step(depth2d + slotBias2, refDepth2),
-                           step(0.999, depth2d))
+                           step(1.0, depth2d))
         let lit2e = max(1.0 - step(depth2e + slotBias2, refDepth2),
-                           step(0.999, depth2e))
+                           step(1.0, depth2e))
         let softShadow2 = (lit2a + lit2b + lit2c + lit2d) * 0.25
         let sampledShadow2 = mix(lit2e, softShadow2, shadowPcf.x)
         let shadow2 = mix(
@@ -469,10 +460,7 @@ material PBR {
                            * step(0.0, localUv3.x) * step(localUv3.x, 1.0)
                            * step(0.0, localUv3.y) * step(localUv3.y, 1.0)
                            * step(0.0, refDepth3) * step(refDepth3, 1.0)
-        let slotBias3 = shadowBiases[3].x
-                         * step(0.0001, shadowBiases[3].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[3].x))
+        let slotBias3 = mix(shadowBias.x, shadowBiases[3].x, 1.0 - step(shadowBiases[3].x, 0.0))
         let depth3a = sample(shadowMap,
             safeUv3 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth3b = sample(shadowMap,
@@ -483,15 +471,15 @@ material PBR {
             safeUv3 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth3e = sample(shadowMap, safeUv3).x
         let lit3a = max(1.0 - step(depth3a + slotBias3, refDepth3),
-                           step(0.999, depth3a))
+                           step(1.0, depth3a))
         let lit3b = max(1.0 - step(depth3b + slotBias3, refDepth3),
-                           step(0.999, depth3b))
+                           step(1.0, depth3b))
         let lit3c = max(1.0 - step(depth3c + slotBias3, refDepth3),
-                           step(0.999, depth3c))
+                           step(1.0, depth3c))
         let lit3d = max(1.0 - step(depth3d + slotBias3, refDepth3),
-                           step(0.999, depth3d))
+                           step(1.0, depth3d))
         let lit3e = max(1.0 - step(depth3e + slotBias3, refDepth3),
-                           step(0.999, depth3e))
+                           step(1.0, depth3e))
         let softShadow3 = (lit3a + lit3b + lit3c + lit3d) * 0.25
         let sampledShadow3 = mix(lit3e, softShadow3, shadowPcf.x)
         let shadow3 = mix(
@@ -563,10 +551,7 @@ material PBR {
                            * step(0.0, localUv4.x) * step(localUv4.x, 1.0)
                            * step(0.0, localUv4.y) * step(localUv4.y, 1.0)
                            * step(0.0, refDepth4) * step(refDepth4, 1.0)
-        let slotBias4 = shadowBiases[4].x
-                         * step(0.0001, shadowBiases[4].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[4].x))
+        let slotBias4 = mix(shadowBias.x, shadowBiases[4].x, 1.0 - step(shadowBiases[4].x, 0.0))
         let depth4a = sample(shadowMap,
             safeUv4 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth4b = sample(shadowMap,
@@ -577,15 +562,15 @@ material PBR {
             safeUv4 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth4e = sample(shadowMap, safeUv4).x
         let lit4a = max(1.0 - step(depth4a + slotBias4, refDepth4),
-                           step(0.999, depth4a))
+                           step(1.0, depth4a))
         let lit4b = max(1.0 - step(depth4b + slotBias4, refDepth4),
-                           step(0.999, depth4b))
+                           step(1.0, depth4b))
         let lit4c = max(1.0 - step(depth4c + slotBias4, refDepth4),
-                           step(0.999, depth4c))
+                           step(1.0, depth4c))
         let lit4d = max(1.0 - step(depth4d + slotBias4, refDepth4),
-                           step(0.999, depth4d))
+                           step(1.0, depth4d))
         let lit4e = max(1.0 - step(depth4e + slotBias4, refDepth4),
-                           step(0.999, depth4e))
+                           step(1.0, depth4e))
         let softShadow4 = (lit4a + lit4b + lit4c + lit4d) * 0.25
         let sampledShadow4 = mix(lit4e, softShadow4, shadowPcf.x)
         let shadow4 = mix(
@@ -657,10 +642,7 @@ material PBR {
                            * step(0.0, localUv5.x) * step(localUv5.x, 1.0)
                            * step(0.0, localUv5.y) * step(localUv5.y, 1.0)
                            * step(0.0, refDepth5) * step(refDepth5, 1.0)
-        let slotBias5 = shadowBiases[5].x
-                         * step(0.0001, shadowBiases[5].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[5].x))
+        let slotBias5 = mix(shadowBias.x, shadowBiases[5].x, 1.0 - step(shadowBiases[5].x, 0.0))
         let depth5a = sample(shadowMap,
             safeUv5 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth5b = sample(shadowMap,
@@ -671,15 +653,15 @@ material PBR {
             safeUv5 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth5e = sample(shadowMap, safeUv5).x
         let lit5a = max(1.0 - step(depth5a + slotBias5, refDepth5),
-                           step(0.999, depth5a))
+                           step(1.0, depth5a))
         let lit5b = max(1.0 - step(depth5b + slotBias5, refDepth5),
-                           step(0.999, depth5b))
+                           step(1.0, depth5b))
         let lit5c = max(1.0 - step(depth5c + slotBias5, refDepth5),
-                           step(0.999, depth5c))
+                           step(1.0, depth5c))
         let lit5d = max(1.0 - step(depth5d + slotBias5, refDepth5),
-                           step(0.999, depth5d))
+                           step(1.0, depth5d))
         let lit5e = max(1.0 - step(depth5e + slotBias5, refDepth5),
-                           step(0.999, depth5e))
+                           step(1.0, depth5e))
         let softShadow5 = (lit5a + lit5b + lit5c + lit5d) * 0.25
         let sampledShadow5 = mix(lit5e, softShadow5, shadowPcf.x)
         let shadow5 = mix(
@@ -751,10 +733,7 @@ material PBR {
                            * step(0.0, localUv6.x) * step(localUv6.x, 1.0)
                            * step(0.0, localUv6.y) * step(localUv6.y, 1.0)
                            * step(0.0, refDepth6) * step(refDepth6, 1.0)
-        let slotBias6 = shadowBiases[6].x
-                         * step(0.0001, shadowBiases[6].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[6].x))
+        let slotBias6 = mix(shadowBias.x, shadowBiases[6].x, 1.0 - step(shadowBiases[6].x, 0.0))
         let depth6a = sample(shadowMap,
             safeUv6 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth6b = sample(shadowMap,
@@ -765,15 +744,15 @@ material PBR {
             safeUv6 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth6e = sample(shadowMap, safeUv6).x
         let lit6a = max(1.0 - step(depth6a + slotBias6, refDepth6),
-                           step(0.999, depth6a))
+                           step(1.0, depth6a))
         let lit6b = max(1.0 - step(depth6b + slotBias6, refDepth6),
-                           step(0.999, depth6b))
+                           step(1.0, depth6b))
         let lit6c = max(1.0 - step(depth6c + slotBias6, refDepth6),
-                           step(0.999, depth6c))
+                           step(1.0, depth6c))
         let lit6d = max(1.0 - step(depth6d + slotBias6, refDepth6),
-                           step(0.999, depth6d))
+                           step(1.0, depth6d))
         let lit6e = max(1.0 - step(depth6e + slotBias6, refDepth6),
-                           step(0.999, depth6e))
+                           step(1.0, depth6e))
         let softShadow6 = (lit6a + lit6b + lit6c + lit6d) * 0.25
         let sampledShadow6 = mix(lit6e, softShadow6, shadowPcf.x)
         let shadow6 = mix(
@@ -845,10 +824,7 @@ material PBR {
                            * step(0.0, localUv7.x) * step(localUv7.x, 1.0)
                            * step(0.0, localUv7.y) * step(localUv7.y, 1.0)
                            * step(0.0, refDepth7) * step(refDepth7, 1.0)
-        let slotBias7 = shadowBiases[7].x
-                         * step(0.0001, shadowBiases[7].x)
-                         + shadowBias.x
-                         * (1.0 - step(0.0001, shadowBiases[7].x))
+        let slotBias7 = mix(shadowBias.x, shadowBiases[7].x, 1.0 - step(shadowBiases[7].x, 0.0))
         let depth7a = sample(shadowMap,
             safeUv7 + vec2(-shadowMapTexel.x, -shadowMapTexel.y)).x
         let depth7b = sample(shadowMap,
@@ -859,15 +835,15 @@ material PBR {
             safeUv7 + vec2( shadowMapTexel.x,  shadowMapTexel.y)).x
         let depth7e = sample(shadowMap, safeUv7).x
         let lit7a = max(1.0 - step(depth7a + slotBias7, refDepth7),
-                           step(0.999, depth7a))
+                           step(1.0, depth7a))
         let lit7b = max(1.0 - step(depth7b + slotBias7, refDepth7),
-                           step(0.999, depth7b))
+                           step(1.0, depth7b))
         let lit7c = max(1.0 - step(depth7c + slotBias7, refDepth7),
-                           step(0.999, depth7c))
+                           step(1.0, depth7c))
         let lit7d = max(1.0 - step(depth7d + slotBias7, refDepth7),
-                           step(0.999, depth7d))
+                           step(1.0, depth7d))
         let lit7e = max(1.0 - step(depth7e + slotBias7, refDepth7),
-                           step(0.999, depth7e))
+                           step(1.0, depth7e))
         let softShadow7 = (lit7a + lit7b + lit7c + lit7d) * 0.25
         let sampledShadow7 = mix(lit7e, softShadow7, shadowPcf.x)
         let shadow7 = mix(

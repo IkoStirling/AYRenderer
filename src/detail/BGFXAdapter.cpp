@@ -808,7 +808,8 @@ bgfx::FrameBufferHandle BGFXAdapter::createColorDepthFrameBuffer(
     uint16_t width,
     uint16_t height,
     bgfx::TextureFormat::Enum preferredColorFormat,
-    bool pointSampled)
+    bool pointSampled,
+    bool strictColorFormat)
 {
     if (!_initialized || !textureExtentValid(width,height)) {
         return BGFX_INVALID_HANDLE;
@@ -823,10 +824,9 @@ bgfx::FrameBufferHandle BGFXAdapter::createColorDepthFrameBuffer(
                               | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
                               | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT;
 
-    // Shadow callers keep the RGBA8 default. Scene/PostProcess callers can
-    // request RGBA16F so highlights survive until final tone mapping.
-    // R32F remains the last fallback because plain sampling has historically
-    // returned zero on some D3D shadow paths.
+    // Ordinary scene targets retain their historic fallback policy. Shadow
+    // depth requests use strict R32F: an 8/16-bit fallback silently discards
+    // usable far-Spot depth precision, so unsupported devices fail closed.
     bgfx::TextureFormat::Enum colorFormats[] = {
         preferredColorFormat,
         bgfx::TextureFormat::RGBA8,
@@ -840,7 +840,7 @@ bgfx::FrameBufferHandle BGFXAdapter::createColorDepthFrameBuffer(
     };
 
     for (size_t colorIndex = 0;
-         colorIndex < sizeof(colorFormats) / sizeof(colorFormats[0]);
+         colorIndex < (strictColorFormat ? 1u : sizeof(colorFormats) / sizeof(colorFormats[0]));
          ++colorIndex) {
         const bgfx::TextureFormat::Enum colorFmt = colorFormats[colorIndex];
         bool duplicate = false;
@@ -900,17 +900,9 @@ bgfx::FrameBufferHandle BGFXAdapter::createGbufferFrameBuffer(uint16_t width, ui
     }
 
     constexpr uint8_t kNumColor = GBufferLayout::kColorAttachmentCount;
-    // Deferred material contract:
-    // RT0 albedo+metallic RGBA8 / RT1 normal+roughness RGBA8 /
-    // RT2 worldPos+(AO+material-model) RGBA16F /
-    // RT3 emissive+coverage RGBA8.
-    // RGBA8 on RT2 quantized worldPos (~0.16m) → mosaic shadow UVs.
-    const bgfx::TextureFormat::Enum colorFmts[kNumColor] = {
-        bgfx::TextureFormat::RGBA8,
-        bgfx::TextureFormat::RGBA8,
-        bgfx::TextureFormat::RGBA16F,
-        bgfx::TextureFormat::RGBA8,
-    };
+    // Preserve absolute world precision and HDR emissive through the same
+    // attachment contract used by DeferredDecalPass. No format fallback.
+    constexpr const auto& colorFmts = GBufferLayout::kColorFormats;
     const uint64_t colorFlags = BGFX_TEXTURE_RT
                               | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
                               | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT;
@@ -1463,7 +1455,8 @@ bool BGFXAdapter::blitTextureRegion(uint8_t viewId,
     return true;
 }
 
-bgfx::TextureHandle BGFXAdapter::createBlitDstTexture2D(uint16_t width, uint16_t height)
+bgfx::TextureHandle BGFXAdapter::createBlitDstTexture2D(uint16_t width, uint16_t height,
+                                                     bgfx::TextureFormat::Enum format)
 {
     if (!_initialized || !textureExtentValid(width,height)) {
         return BGFX_INVALID_HANDLE;
@@ -1471,11 +1464,12 @@ bgfx::TextureHandle BGFXAdapter::createBlitDstTexture2D(uint16_t width, uint16_t
     const uint64_t flags = BGFX_TEXTURE_BLIT_DST
                          | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
                          | BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT;
-    if (!textureRequestValid(width,height,bgfx::TextureFormat::RGBA8,flags)) {
+    if (static_cast<uint32_t>(format) >= static_cast<uint32_t>(bgfx::TextureFormat::UnknownDepth)
+        || !textureRequestValid(width,height,format,flags)) {
         return BGFX_INVALID_HANDLE;
     }
     return bgfx::createTexture2D(width, height, false, 1,
-                                 bgfx::TextureFormat::RGBA8, flags, nullptr);
+                                 format, flags, nullptr);
 }
 
 bgfx::TextureHandle BGFXAdapter::createReadbackTexture2D(uint16_t width, uint16_t height)

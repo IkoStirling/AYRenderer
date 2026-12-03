@@ -87,7 +87,8 @@ public:
                                     const std::string& cacheKey = "");
     void destroyMaterial(MaterialHandle& material);
 
-    // Re-compile materials whose ShaderResource was invalidated by pool hot-reload.
+    // Accept a changed shader revision once. Failed refresh retains the owned
+    // GPU version; a later source change or explicit reload can retry it.
     void refreshMaterialsAfterHotReload();
 
     // Re-compile every loaded material that was built from `shaderPath`
@@ -226,10 +227,10 @@ private:
     void destroyMaterialGpuOnly(uint64_t id);
     bool reloadTextureFromPathImpl(const std::string& path,
         std::vector<ayt::resource::ResourceConsumerRefresh>* outcomes, uint64_t contextId);
-    // ShaderResource copies are pool tokens, not counted references. Only the
-    // final material using a token may invalidate its shared GPU program.
+    // ShaderResource is a borrowed token; the pool tracks explicit holders
+    // across materials, Passes, UI and other same-pool hosts.
     void releaseMaterialShader(GpuMaterial& material);
-    void replaceMaterialShader(GpuMaterial& material, shader::ShaderResource shader);
+    bool replaceMaterialShader(GpuMaterial& material, shader::ShaderProgramOwner owner);
 
     void resetMaterialBindingCache(GpuMaterial& material);
     void rebindMaterialAfterShaderSwap(GpuMaterial& material);

@@ -186,16 +186,19 @@ public:
     // severe self-shadow acne → nearly-black lit meshes). Attachment 0
     // is the sampleable color RT.
     // Also used for the Editor/scene color+depth RT (PostProcess sample).
+    // strictColorFormat refuses unsupported/failed preferred formats instead
+    // of trying lower-precision alternatives. Depth-format fallback remains.
     bgfx::FrameBufferHandle createColorDepthFrameBuffer(
         uint16_t width, uint16_t height,
         bgfx::TextureFormat::Enum preferredColorFormat =
             bgfx::TextureFormat::RGBA8,
-        bool pointSampled = true);
+        bool pointSampled = true,
+        bool strictColorFormat = false);
 
     // Deferred material GBuffer helper. 5 attachments:
     // RT0 albedo+metallic RGBA8 / RT1 normal+roughness RGBA8 /
-    // RT2 worldPos+(AO+material-model) RGBA16F /
-    // RT3 emissive+coverage RGBA8 /
+    // RT2 worldPos+(AO+material-model) RGBA32F /
+    // RT3 HDR emissive+coverage RGBA16F /
     // attachment 4 depth D24S8. Adapter wraps `bgfx::createFrameBuffer`
     // so Pass files never see raw bgfx
     // (cutsheet §6 red line — passes go through adapter only).
@@ -396,7 +399,8 @@ public:
                            uint16_t height);
 
     // Sample-only 2D target for shadow resolve (no BGFX_TEXTURE_RT).
-    bgfx::TextureHandle createBlitDstTexture2D(uint16_t width, uint16_t height);
+    bgfx::TextureHandle createBlitDstTexture2D(uint16_t width, uint16_t height,
+        bgfx::TextureFormat::Enum format = bgfx::TextureFormat::RGBA8);
     // RGBA8 staging texture for a blit followed by asynchronous CPU readback.
     bgfx::TextureHandle createReadbackTexture2D(uint16_t width, uint16_t height);
 

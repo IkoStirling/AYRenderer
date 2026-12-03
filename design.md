@@ -176,8 +176,13 @@ UiGpuContext的raw source acquire会按池缓存去重，两个backend可取得�
 draw计数仍为2而真实普通/圆角矩形消失。两后端旧库独立测试各58断言中9失败，
 包括六条像素和三条原生program计数；Renderer库hash在加入测试前后相同。
 
-当前UI与内置Pass一样借用池缓存：shutdown只reset两个token，不建立第二份全局引用表。
-程序由池的缓存策略与最终shutdown管理，仍有既有LRU/显式失效边界，不能当成完整GPU lease。
+2026-12-02起UI与内置Pass通过ShaderProgramOwner显式保留程序版本，shutdown归还该消费者的Owner并清token。
+持有事实由Shader池维护，不建立Renderer全局计数表。活Owner版本不被LRU驱逐；池shutdown撤销全部Owner。
+Owner析构只释放CPU持有，native对象在设备提交owner的collect/acquire/shutdown边界回收。
+借用acquire与retain并非原子操作，worker可能在两者间归还最后Owner。内部acquireProgramOwner
+只对非零token的提升失败执行一次collect和真实factory重取，空token的编译/容量错误不额外重试；
+临时OwnedProgram或Owner保持到消费者接收，RRM替换直接传递已持有版本，不再重复弱提升。
+Test_RenderAssetBridge用确定性worker归还交错验证有界恢复，并确认真实编译错误仅执行一次。
 white贴图由context独占，字体图集仍由BgfxFontAtlas、UI目标仍由原目标池拥有。
 
 初始化的bool失败统一进入相同shutdown，清理white并立即置invalid、清空全部bindings/token。
@@ -406,12 +411,15 @@ PBR Mask 在 Forward shader 先按共同 opacity 足迹 discard；非 Mask draw 
 创建独立 GPU material，不登记源路径缓存；材质由调用者销毁，共享纹理由 Renderer 持有。
 它不承诺枚举任意 IMaterial，也不创建第二套资源解析器。
 
-ShaderResource 是池拥有的非计数令牌，重复 acquire/compile 可返回相同 id；release 会使全部副本
-失效。RenderResourceManager 以现有 material table 为唯一所有权依据，销毁或交换 shader 时
-先检查其他材质是否仍使用同一令牌，最后一个使用者离开才 release；不复制一份容易在稳定 id
-重载搬移时失配的引用计数表。仅销毁/替换路径需要 O(材质数) 检查，不增加 draw 的查找成本。
+ShaderResource仍是非拥有令牌，重复acquire/compile可返回相同id；2026-12-02新增显式程序Owner，
+取代RRM原先扫描局部材质表决定最后使用者的方式。同池其他RRM、Pass、UI与高级Host均受同一持有事实保护。
+legacy release对无Owner版本继续全局失效；有Owner时清传入token并返回DeferredByOwner，保留其他使用者。
 同一 shader revision 的显式重载保留当前令牌。路径材质先构建新实例再替换稳定 id，失败不主动
-销毁原 GpuMaterial 或路径 cache。池热重载/关闭仍可主动使令牌失效，随后遵循原恢复流程。
+销毁原GpuMaterial或路径cache；被持有文件版本失败时保留watch，源revision变化后再重试。
+全表被持有时返回Capacity而不逐出活材质；真实回收后可重试同一源revision。
+成功换版先取得新Owner，再归还旧Owner并重绑命名Uniform/Texture槽。pool关闭仍撤销全部版本。
+矩阵Uniform也进入命名槽：多个名字独立，同名更新，Forward/Transparent一致上传，换版保留值并重绑。
+单一提交owner、完整设置后立即submit的绑定前提不变；程序Owner不隔离共享pending绑定状态。
 模块回归直接检查共享 program 的有效性与最终回收，真实 Workshop fixture 同帧提交 Scene
 和材质创作视图，覆盖连续 revision、预览关闭重开、保存后显式 reload 和 Scene 编辑保存重开。
 额外的稀疏旧材质 GPU 用例复现了非生命周期的 uniform 继承：独立句柄仍可能读取上一次 draw
@@ -616,6 +624,9 @@ VolumetricColor；Blackboard 仅本帧 submit 成功后发布，下游统一 sel
 初版无 froxel/时域降噪，透明后合成尚无体积透射；CPU/GPU探针不替代用户画面验收。
 
 ## 2026-10-06 新画面功能：SSR v1
+
+本节记录首版设计。当前镜面分支的 16 次细化上限、半厚度收敛和最终采样点契约见
+[SSR 有界细化与端点一致性](docs/ssr-refinement-20261203.md)。
 
 链路：GBuffer/SSAO → Lighting(HDR) → SSRColor(RGBA16F, full) →
 DepthHaze → Transparent/2D overlay → Bloom/Exposure → PostProcess/AA/Present。
@@ -2076,7 +2087,8 @@ include/AYRenderer/
 - 增加 `producedThisFrame()` 消费契约，防止冷启动/缩放/失败帧误读旧附件。
 - StandardLit/Unlit 通过 RT2.a 与 AO 打包，RT3.a 独立保留 Geometry Coverage。
 - 保留 RT2 WorldPosition；在跨后端 GPU 验证前不启用 Depth 重建。
-- 当时暂不新增 Velocity RT；该决策已由 2026-09-01 的独立、按需 `MotionVectorPass` 取代，但 GBuffer MRT 本身仍保持 160 bpp。
+- 当时暂不新增 Velocity RT。2026-09-01 增加独立、按需的 `MotionVectorPass`，GBuffer MRT 在该阶段保持 160 bpp。
+- 2026-12-03 将 RT2 升至 RGBA32F、RT3 升至 RGBA16F，当前颜色 MRT 为 256 bpp。主 GBuffer 与 Decal 目标共用格式表。见 [GBuffer 当前契约](docs/gbuffer-current.md)。
 
 ### 2026-08-28 — LightingPass 第一轮审核
 
@@ -2199,7 +2211,10 @@ include/AYRenderer/
 
 ### 下一步
 
-TAA 当前契约以本页 2026-09-21 基线和 2026-09-23 增量记录为准：固定输出网格、RGBA16F motion/previous-depth/reactive 打包、3×3 最近有效速度 dilation、逐 tap 历史验证和失败帧联动失效。下一步应在 D3D11 Editor 验证静止收敛、相机运动、动态角色、对象生成/删除、Edit/Play 切换、resize/camera-cut 与透明物体边界，并补齐 WorldLit2D 的运动重放；Motion Blur 与多层透明/折射的专用时域契约仍需独立设计。
+TAA 保持固定输出网格、RGBA16F 运动与历史存储、3×3 速度膨胀、逐 tap 历史验证和失败帧联动失效。
+当前 [深度与斜率编码](docs/taa-depth-precision-20261203.md) 使用透视互补深度与正交 NDC，
+在容差中同时计入栅格误差、图元覆盖斜率和半精度存储误差。投影类型切换清除历史。
+静止收敛、相机运动、动态角色、对象生成/删除、Edit/Play 切换和透明边界仍属于 Editor 集成验证范围。
 
 ## Editor diagnostic lines (2026-10-15)
 

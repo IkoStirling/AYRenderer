@@ -587,14 +587,14 @@ bool EditorOverlayPass::ensureOrientationAxisResources(PassExecContext& ctx)
         }
     }
 
-    if (!_axisProgram.isValid() && !_axisProgramAcquireFailed) {
-        _axisProgram = ctx.pool.acquireFromBgfxSc(
+    if (!_axisProgram.isValid() && !_axisProgramAcquireFailed.blocked(ctx.pool)) {
+        _axisProgram = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquireFromBgfxSc(
             kAxisVertexShader,
             kAxisFragmentShader,
             kAxisVaryingDef,
-            kAxisShaderCacheKey);
+            kAxisShaderCacheKey); });
         if (!_axisProgram.isValid()) {
-            _axisProgramAcquireFailed = true;
+            _axisProgramAcquireFailed.record(ctx.pool);
             std::fprintf(stderr,
                          "[EditorOverlayPass] orientation-axis shader "
                          "acquire failed; widget disabled for this context.\n");
@@ -1153,7 +1153,7 @@ void EditorOverlayPass::destroyResources(BGFXAdapter& adapter)
     _axisLabelIndexStart = 0;
     _axisLabelIndexCount = 0;
     _axisProgram.reset();
-    _axisProgramAcquireFailed = false;
+    _axisProgramAcquireFailed.reset();
 }
 
 uint32_t EditorOverlayPass::execute(PassExecContext& ctx)

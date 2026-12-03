@@ -196,6 +196,55 @@ TEST_CASE(camera_slice_directional_matrix_covers_slice_center)
     CHECK(center.rawDepth <= 1.0f);
 }
 
+TEST_CASE(cascade_splits_keep_near_shadow_slices_with_wide_camera_depth)
+{
+    for (float farPlane : {1000.0f, 20000.0f, 1000000.0f}) {
+        const auto cameraProjection = ayt::math::lh::perspective(
+            ayt::math::radians(60.0f), 16.0f / 9.0f, 0.01f, farPlane);
+        const auto splits = computeDirectionalCascadeSplits(cameraProjection, 3, 0.65f, 200.0f);
+        CHECK(splits.count == 3u);
+        CHECK(splits.distances[0] > 0.01f);
+        CHECK(splits.distances[1] > splits.distances[0]);
+        CHECK_FLOAT_EQ(splits.distances[2], 200.0f, 0.001f);
+        Float4x4 view, projection, combined;
+        float v[16], p[16], vp[16];
+        CHECK(buildDirectionalCascadeMatrices(Float4x4::identity(), cameraProjection,
+            0.01f, 30.0f, {}, {0.3f, -0.8f, -0.4f}, 1024,
+            view, projection, combined, v, p, vp));
+    }
+}
+
+TEST_CASE(cascade_shadow_grid_is_anchored_during_subtexel_camera_translation)
+{
+    const auto cameraProjection = ayt::math::lh::perspective(
+        ayt::math::radians(60.0f), 1.0f, 1.0f, 100.0f);
+    const auto texelPosition = [&](float cameraX, float cameraY, float worldX, float worldY) {
+        const auto cameraView = ayt::math::lh::lookAt(
+            {cameraX, cameraY, 0}, {cameraX, cameraY, 1}, {0, 1, 0});
+        Float4x4 view, projection, combined;
+        float v[16], p[16], vp[16];
+        CHECK(buildDirectionalCascadeMatrices(cameraView, cameraProjection,
+            1, 10, {}, {0, 0, 1}, 1024, view, projection, combined, v, p, vp));
+        const auto projected = combined * ayt::math::FVector4(worldX, worldY, 5, 1);
+        return ayt::math::FVector2((projected.x / projected.w * 0.5f + 0.5f) * 1024,
+                                 (projected.y / projected.w * 0.5f + 0.5f) * 1024);
+    };
+    const auto reference = texelPosition(0, 0, 0, 0);
+    for (float offset : {-0.002f, 0.002f}) {
+        const auto shifted = texelPosition(offset, -offset, 0, 0);
+        CHECK_FLOAT_EQ(shifted.x, reference.x, 0.0002f);
+        CHECK_FLOAT_EQ(shifted.y, reference.y, 0.0002f);
+    }
+    // Larger moves may advance the shadow grid, but only in whole texels.
+    for (float offset : {-0.1f, 0.1f, 1.0f}) {
+        const auto shifted = texelPosition(offset, -offset, 0, 0);
+        const auto dx = shifted.x - reference.x;
+        const auto dy = shifted.y - reference.y;
+        CHECK_FLOAT_EQ(dx, std::round(dx), 0.0002f);
+        CHECK_FLOAT_EQ(dy, std::round(dy), 0.0002f);
+    }
+}
+
 TEST_CASE(spot_shadow_uses_position_cone_and_perspective_projection)
 {
     Float4x4 view{};

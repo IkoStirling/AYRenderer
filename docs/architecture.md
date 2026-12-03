@@ -1,7 +1,7 @@
 # AYRenderer 当前架构
 
-**Version:** 1.4.1
-**Date:** 2026-10-29
+**Version:** 1.5.0
+**Date:** 2026-12-02
 **Status:** Active
 **Owner:** AYRenderer
 
@@ -138,7 +138,7 @@ View计时包含对应clear/resolve，0可能是无有效timer。汇总没有新
 | 路径Mesh/Texture、材质实例 | RenderResourceManager的表与稳定id | 通过BGFXAdapter创建buffer/texture，AYShader池提供program | 路径重载交换、显式destroy、context重建、消费者确认 |
 | 主视图/效果的持久附件 | 相应Pass/sidecar；部分目标经FrameGraph/RT池租用 | Adapter；DeferredDecal也使用RT接纳查询与不拥有附件的FBO helper | resize、失败部分回收、借用depth、黑板当前代际与fallback |
 | FrameGraph/retained UI目标 | RenderTargetPool的槽、代际lease和延迟复用规则 | Adapter的目标创建/销毁包装 | lease归还、类别预算、禁止别名和退休判定 |
-| UI私有white与fallback VB/IB | UiGpuContext | 直接创建/提交这些私有对象；flat/SDF程序和uniform由Shader池拥有，context只借用token | UI主/子窗口、offscreen flush、私有对象回收、共享程序失效规则和关闭顺序 |
+| UI私有white与fallback VB/IB | UiGpuContext | 直接创建/提交这些私有对象；flat/SDF程序和uniform由Shader池拥有，context持有显式程序Owner并借token提交 | UI主/子窗口、offscreen flush、私有对象回收、共享程序失效规则和关闭顺序 |
 | UI上传纹理登记 | UIRenderBackend的FrameState纹理表和引用计数 | UiGpuContext提供BGRA8上传/释放辅助；登记表决定显式release和关闭时回收 | fake handle、逐项释放和backend关闭；与RT/字体图集登记分开 |
 | 字形图集 | BgfxFontAtlas与AYFont缓存 | 图集创建/增量更新；实际字体资源来自AYFont | shaping/测量与图集修改区分；首次glyph请求可能上传 |
 | Shader program/uniform、计算资源 | ShaderResourcePool的handle表/实现 | AYShader内部直接建立/销毁bgfx对象 | CPU编译与GPU安装分离；token失效、临时pin、最终析构及owner线程 |
@@ -173,7 +173,17 @@ UiGpuContext/FontAtlas/Shader内部直接调用有各自所有者，
   `resourceContextId`区分资源上下文，`meshSubmissionInfo`与`isMaterialResident`是提交owner的CPU查询。
   表中存在不代表shader就绪；CPU快照与plain handle均不产生GPU租约。Entity派生缓存随上下文和当前快照核对。
 - 材质快照与 Scene 路径实例分离，共享 shader token 和路径纹理仍遵守各自所有权。
-  AYShader token 副本不是自动引用计数，不能任意 release 一个借来的副本。
+  AYShader token 副本不是自动引用计数；材质、内置Pass、UI和体积辅助消费者显式持有ShaderProgramOwner。
+  legacy release对无Owner版本保留全局失效语义，有Owner时只清传入token并报告DeferredByOwner。
+  最后一个Owner退出使借用token不可解析，native对象在提交owner的collect/acquire/shutdown边界退休。
+  Owner析构可只释放CPU状态；该例外不授权跨线程创建、绑定、提交、collect或设备关闭。
+- 活GPU表默认256项，LRU只逐出未被持有的缓存；全被持有则拒绝新请求并保留现有版本。
+  这是共享程序版本预算，不是256材质或显存字节上限。容量失败通过capacity revision在真实回收后重试；
+  Shadow各程序独立恢复，Bloom保留已成功阶段，SMAA沿用120帧间隔。普通编译失败仍按原生命周期重试。
+- 被持有的文件程序在失败编辑、删除与恢复期间保留旧版本和watch；内容revision变化后才再尝试。
+  材质成功换版先取得新Owner再归还旧Owner，命名Uniform/Texture槽同步重绑。
+  同一失败源版本若因容量暂满被拒绝，可在容量恢复后重试。外部旧Owner继续引用旧反射和内容。
+  绑定pending状态仍属于共享实现，必须完整设置后立即同步submit；持有协议不提供交错绑定隔离。
 - RT 池具有代际租约、类别预算和延迟复用；路径纹理缓存没有因此获得同样的自动回收策略。
   按帧隔离不等于已经对每个设备资源建立显式完成 fence。
   `RenderFrameStats.resources` 是资源黑板内容摘要，不是路径GPU资产驻留量或VRAM统计。
@@ -186,10 +196,10 @@ Host先停止新的Scene/UI记录和预览callback，再结束其UI backend、�
 UIPass只借用backend，Renderer的管线销毁不接管UIRenderBackend/字体图集的所有权；
 已初始化backend借用的Renderer、Adapter、shader pool和目标池须保持存活，直到backend完成shutdown。
 Renderer移动同样不自动修正外部保存的Renderer对象地址；资源回调的稳定Impl捕获不是一般借用指针迁移协议。
-UI的flat/SDF token与内置Pass一样借用池缓存，关闭/初始化bool失败时只reset，不全局release。
+UI的flat/SDF与内置Pass一样显式持有程序版本，关闭/初始化bool失败时归还Owner并清token。
 多个同池backend按同一owner顺序使用时，关闭一方不移除另一方的程序表项；
 private white贴图与binding统一回滚、置invalid，外层重复shutdown及失败后重试不会再次释放旧索引。
-这保留池自身驱逐/显式失效/shutdown规则，不是永久GPU持有协议，也未开放并发UI记录。
+pool shutdown统一撤销Owner；该保护不是永久驻留，也未开放并发UI记录。
 
 Renderer自身shutdown先使旧resource context/alive注册失效，释放runtime相机与预览的私有提交状态，
 再清理主Pass；借用GBuffer/Lighting附件的Transparent、Motion、Decal须在附件生产者之前释放。

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/PassExecContext.h"
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/RenderPass.h"
@@ -84,7 +86,7 @@ public:
 
 private:
     EditorOverlayPass _debugDraw;
-    shader::ShaderResource _performanceProgram;
+    OwnedProgram _performanceProgram;
     struct VisiblePerformanceLight {size_t index;math::FVector3 center,extent;};
     std::vector<VisiblePerformanceLight> _visiblePerformanceLights;
     std::unordered_map<const DrawItem*,uint16_t> _performanceQuotas;
@@ -137,7 +139,7 @@ private:
     uint16_t _selectionHeight = 0;
 
     FullscreenPassGeometry _selectionCompositeGeometry;
-    ayt::shader::ShaderResource _selectionCompositeProgram;
+    OwnedProgram _selectionCompositeProgram;
     ayt::shader::BindingId _selectionMaskBinding =
         ayt::shader::InvalidBinding;
     ayt::shader::BindingId _selectionTexelSizeBinding =

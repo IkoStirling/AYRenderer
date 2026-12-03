@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // Multi-resolution bloom pyramid. It consumes the half-resolution
 // BloomBright image, downsamples to 1/4, 1/8 and 1/16, then reconstructs the
 // broad glow back to 1/2 resolution. BloomBlurB remains the stable public
@@ -100,8 +103,8 @@ private:
     // + parse error); in that case isReady() stays false and
     // execute() degrades to "early-return 0" — visually identical
     // to bloomStrength=0 host (S1a K1 #1 propagated).
-    ayt::shader::ShaderResource _downsampleProgram;
-    ayt::shader::ShaderResource _upsampleProgram;
+    OwnedProgram _downsampleProgram;
+    OwnedProgram _upsampleProgram;
 
     // Cached binding IDs. Resolved on the first acquire; InvalidBinding
     // means "not yet resolved / acquire failed".
@@ -115,7 +118,7 @@ private:
     // Latch so a failed acquire does not re-run shaderc every
     // frame (same stutter source PostProcessPass + S1a
     // BloomExtractPass mitigated).
-    bool                        _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
     bool                        _producedThisFrame = false;
 
     // R5+ helpers — VB/IB + program acquisition only (FBO ensure

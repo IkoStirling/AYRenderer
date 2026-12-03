@@ -3,6 +3,7 @@
 
 #include "AYTest.h"
 #include "AYShader/ShaderResourcePool.h"
+#include "ShaderIdentityExpectations.h"
 
 #include <cmath>
 #include <iostream>
@@ -39,15 +40,15 @@ TEST_CASE(shadow_cleared_map_stays_lit)
     CHECK(lit > 0.99f);
 }
 
-TEST_CASE(build_stamp_phase6)
+TEST_CASE(build_stamp_identifies_r32f_shadow_depth)
 {
     CHECK(std::string_view(ShadowSettings::kPipelineBuildStamp)
-          == std::string_view("v15-shadow-diag-bump"));
+          == renderer_test::kShadowPipelineStamp);
 }
 
 TEST_CASE(simple_lit_shadow_phoskia_mirrors_verified_sc)
 {
-    // vec4 ABI + R8 + 3x3 PCF — must match verified hand .sc surface.
+    // vec4 ABI and 3x3 PCF must match the verified hand .sc surface.
     const std::string src(kSimpleLitShadowPhoskiaSource);
     CHECK(src.find("uniform vec4 lightDir") != std::string::npos);
     CHECK(src.find("uniform vec4 lightColor") != std::string::npos);

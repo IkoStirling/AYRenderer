@@ -372,11 +372,11 @@ void FXAAPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource program = pool.acquireFromBgfxSc(
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
         kFxaaVertexSc,
         kFxaaFragmentSc,
         kFxaaVaryingSc,
-        kFxaaCacheKey);
+        kFxaaCacheKey); }));
     const ayt::shader::BindingId inputColor = program.isValid()
         ? program.getTextureBinding("inputColor")
         : ayt::shader::InvalidBinding;

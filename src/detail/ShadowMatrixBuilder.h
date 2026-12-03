@@ -78,6 +78,8 @@ DirectionalCascadeSplits computeDirectionalCascadeSplits(
     float maxDistance = 200.0f) noexcept;
 
 // Fit one stabilized orthographic projection to a camera frustum slice.
+// Snap XY to a world-anchored texel grid; subtexel camera translation does
+// not continuously move stationary geometry through the shadow raster.
 // sceneBounds contributes only caster Z range; XY remains camera-slice fitted
 // so off-screen casters do not dilute visible texel density.
 bool buildDirectionalCascadeMatrices(

@@ -398,7 +398,8 @@ inline void rateLimitedEarlyReturn(const char* passName, const char* reason)
 // The virtual destructor releases CPU state. GPU state is explicitly cleaned
 // through each mounted instance before replacement/device shutdown. Attachment
 // borrowers precede owners; neither names nor concrete type lists select cleanup.
-// ShaderResource tokens and borrowed UI backends retain their existing owners.
+// Built-in program storage retains an explicit pool owner. Borrowed UI backends
+// keep their external lifetime and are never destroyed by this base class.
 //
 // execute() and cleanup run on the submission owner (currently the main thread).
 // PassExecContext references are borrowed for that synchronous call only.

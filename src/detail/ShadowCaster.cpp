@@ -85,7 +85,7 @@ void ShadowCaster::destroy(BGFXAdapter& /*adapter*/)
 {
     _program.reset();
     _instancedProgram.reset();
-    _instancedAcquireFailed = false;
+    _instancedAcquireFailed.reset();
     _maskProgram.reset();
     _skeletonBinding   = ayt::shader::InvalidBinding;
     _castSkinnedBinding = ayt::shader::InvalidBinding;
@@ -96,8 +96,8 @@ void ShadowCaster::destroy(BGFXAdapter& /*adapter*/)
     _maskBaseColorBinding = ayt::shader::InvalidBinding;
     _maskOpacityBinding = ayt::shader::InvalidBinding;
     _maskOpacitySourceBinding = ayt::shader::InvalidBinding;
-    _acquireFailed     = false;
-    _maskAcquireFailed = false;
+    _acquireFailed.reset();
+    _maskAcquireFailed.reset();
 }
 
 void ShadowCaster::ensureProgram(ayt::shader::ShaderResourcePool& pool)
@@ -115,21 +115,12 @@ void ShadowCaster::ensureProgram(ayt::shader::ShaderResourcePool& pool)
     static const char* s_acquiredCacheKey = nullptr;
     if (s_acquiredCacheKey != kShadowCasterCacheKey) {
         _program.reset();
-        _acquireFailed = false;
+        _acquireFailed.reset();
         s_acquiredCacheKey = kShadowCasterCacheKey;
     }
 
-    if (_program.isValid() || _acquireFailed) {
-        // §P4 M3 (2026-08-24) — rate-limited diagnostic on the
-        // `_acquireFailed` short-circuit. The previous shape
-        // returned silently; an editor session that hit an
-        // acquire failure would see zero log output on subsequent
-        // frames, making the "shadow disabled forever" symptom
-        // hard to triage. Mirror the Part 3 rate-limited pattern:
-        // first frame logs full reason, subsequent frames log
-        // once every N calls so the console stays usable during
-        // long headless captures.
-        if (_acquireFailed) {
+    if (!_program.isValid()) {
+        if (_acquireFailed.blocked(pool)) {
             static uint32_t s_failSkipLog = 0;
             if (s_failSkipLog < 4) {
                 std::fprintf(stderr,
@@ -138,49 +129,50 @@ void ShadowCaster::ensureProgram(ayt::shader::ShaderResourcePool& pool)
                              s_failSkipLog);
                 ++s_failSkipLog;
             }
+            return;
         }
-        return;
-    }
 
-    ayt::shader::ShaderResource acquired;
-    if (envForceScCaster()) {
-        acquired = pool.acquireFromBgfxSc(kShadowCasterVertexSc,
-                                          kShadowCasterFragmentSc,
-                                          kShadowCasterVaryingSc,
-                                          kShadowCasterCacheKey);
-    } else {
-        acquired = pool.acquire(kShadowCasterPhoskiaSource, kShadowCasterCacheKey);
-    }
-    if (!acquired.isValid()) {
-        _acquireFailed = true;
+        OwnedProgram acquired(acquireProgramOwner(pool, [&] {
+            if (envForceScCaster()) return pool.acquireFromBgfxSc(kShadowCasterVertexSc,
+                                              kShadowCasterFragmentSc,
+                                              kShadowCasterVaryingSc,
+                                              kShadowCasterCacheKey);
+            return pool.acquire(kShadowCasterPhoskiaSource, kShadowCasterCacheKey);
+        }));
+        if (!acquired.isValid()) {
+            _acquireFailed.record(pool);
+            std::fprintf(stderr,
+                         "[ShadowCaster] acquire failed (%s); "
+                         "shadow depth pass will run as F2 no-op fallback\n",
+                         envForceScCaster() ? "bgfx .sc" : "Phoskia");
+            for (const std::string& err : pool.lastCompileErrors()) {
+                std::fprintf(stderr, "[ShadowCaster]   %s\n", err.c_str());
+            }
+            return;
+        }
+
         std::fprintf(stderr,
-                     "[ShadowCaster] acquire failed (%s); "
-                     "shadow depth pass will run as F2 no-op fallback\n",
-                     envForceScCaster() ? "bgfx .sc" : "Phoskia");
-        for (const std::string& err : pool.lastCompileErrors()) {
-            std::fprintf(stderr, "[ShadowCaster]   %s\n", err.c_str());
-        }
-        return;
+                     "[ShadowCaster] program ready via %s (cacheKey=%s)\n",
+                     envForceScCaster() ? "bgfx .sc" : "Phoskia",
+                     kShadowCasterCacheKey);
+
+        _program = std::move(acquired);
+        _acquireFailed.reset();
+        _skeletonBinding    = _program.getUniformBlockBinding("Skeleton");
+        _castSkinnedBinding = _program.getUniformBinding("castSkinned");
+        _solidBinding       = _program.getUniformBinding("casterSolidTest");
     }
 
-    std::fprintf(stderr,
-                 "[ShadowCaster] program ready via %s (cacheKey=%s)\n",
-                 envForceScCaster() ? "bgfx .sc" : "Phoskia",
-                 kShadowCasterCacheKey);
-
-    _program = acquired;
-    _skeletonBinding    = _program.getUniformBlockBinding("Skeleton");
-    _castSkinnedBinding = _program.getUniformBinding("castSkinned");
-    _solidBinding       = _program.getUniformBinding("casterSolidTest");
-
-    if (!_maskProgram.isValid() && !_maskAcquireFailed) {
-        ayt::shader::ShaderResource mask = pool.acquireFromBgfxSc(
+    // The opaque caster can already be ready when the mask variant was refused
+    // for capacity. Retry that variant independently after a retirement point.
+    if (!_maskProgram.isValid() && !_maskAcquireFailed.blocked(pool)) {
+        OwnedProgram mask(acquireProgramOwner(pool, [&] { return pool.acquireFromBgfxSc(
             kShadowMaskCasterVertexSc,
             kShadowMaskCasterFragmentSc,
             kShadowMaskCasterVaryingSc,
-            kShadowMaskCasterCacheKey);
+            kShadowMaskCasterCacheKey); }));
         if (!mask.isValid()) {
-            _maskAcquireFailed = true;
+            _maskAcquireFailed.record(pool);
             std::fprintf(stderr,
                          "[ShadowCaster] alpha-mask caster acquire failed; "
                          "Mask materials will skip shadow submission\n");
@@ -188,7 +180,8 @@ void ShadowCaster::ensureProgram(ayt::shader::ShaderResourcePool& pool)
                 std::fprintf(stderr, "[ShadowCaster]   %s\n", err.c_str());
             }
         } else {
-            _maskProgram = mask;
+            _maskProgram = std::move(mask);
+            _maskAcquireFailed.reset();
             _maskSkeletonBinding = _maskProgram.getUniformBlockBinding("Skeleton");
             _maskCastSkinnedBinding = _maskProgram.getUniformBinding("castSkinned");
             _maskCutoffBinding = _maskProgram.getUniformBinding("alphaCutoff");
@@ -203,6 +196,11 @@ void ShadowCaster::ensureProgram(ayt::shader::ShaderResourcePool& pool)
 bool ShadowCaster::isProgramReady() const noexcept
 {
     return _program.isValid();
+}
+
+bool ShadowCaster::isMaskProgramReady() const noexcept
+{
+    return _maskProgram.isValid();
 }
 
 uint32_t ShadowCaster::drawCasters(
@@ -291,11 +289,11 @@ uint32_t ShadowCaster::drawCasters(
         if (instancePool && casterReady && !alphaMask) {
             const auto limit = adapter.availableInstances(256, sizeof(RigidInstanceData));
             if (limit >= 2 && collectRigidInstances(items, itemIndex, mesh, limit, instanceData) >= 2) {
-                if (!_instancedProgram.isValid() && !_instancedAcquireFailed) {
-                    _instancedProgram = instancePool->acquire(
-                        rigidInstancedSource(kShadowCasterPhoskiaSource, true), "shadow-rigid-instances-v1");
-                    _instancedAcquireFailed = !_instancedProgram.isValid();
-                    if (_instancedAcquireFailed) {
+                if (!_instancedProgram.isValid() && !_instancedAcquireFailed.blocked(*instancePool)) {
+                    _instancedProgram = acquireProgramOwner(*instancePool, [&] { return instancePool->acquire(
+                        rigidInstancedSource(kShadowCasterPhoskiaSource, true), "shadow-rigid-instances-v1"); });
+                    if (!_instancedProgram.isValid()) _instancedAcquireFailed.record(*instancePool); else _instancedAcquireFailed.reset();
+                    if (_instancedAcquireFailed.blocked(*instancePool)) {
                         std::fprintf(stderr, "[ShadowCaster] instancing compile failed; using individual draws\n");
                     }
                 }

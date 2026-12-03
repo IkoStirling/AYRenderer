@@ -536,8 +536,8 @@ void TransparentPass::ensureSelectionCompositeProgram(
         return;
     }
 
-    shader::ShaderResource program = pool.acquire(
-        kSelectionOutlinePhoskiaSource, kSelectionOutlineCacheKey);
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquire(
+        kSelectionOutlinePhoskiaSource, kSelectionOutlineCacheKey); }));
     const shader::BindingId maskBinding = program.isValid()
         ? program.getTextureBinding("selectionMask")
         : shader::InvalidBinding;
@@ -778,7 +778,7 @@ uint32_t TransparentPass::execute(PassExecContext& ctx)
             else if(mat->second.materialModel==MaterialModel::StandardLit)++performance->stats.transparentUnsupportedMaterials;
         }
         if(hasPbr){
-            if(!_performanceProgram.isValid())_performanceProgram=ctx.pool.acquire(performanceTransparentSource(),"performance_transparent_v3_point_contact");
+            if(!_performanceProgram.isValid())_performanceProgram = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(performanceTransparentSource(),"performance_transparent_v6_receive_shadow"); });
             if(!_performanceProgram.isValid()){static bool reported=false;if(!reported){reported=true;for(const auto& message:ctx.pool.lastCompileErrors())std::fprintf(stderr,"[TransparentCompile] %s\n",message.c_str());}}
             if(_performanceProgram.isValid()){
                 const auto vp=frame.projection*frame.view;

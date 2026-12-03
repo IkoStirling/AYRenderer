@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/PassExecContext.h"
 #include "detail/RenderPass.h"
 #include "detail/FullscreenPassGeometry.h"
@@ -65,7 +67,7 @@ private:
     FullscreenPassGeometry _fullscreen;
 
     // Lazily acquired primary or minimal fallback program.
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
 
     // R5.1 — cached uniform / texture binding IDs. Resolved from
     // _program on first acquire (cheaper than getUniformBinding every

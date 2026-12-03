@@ -9,7 +9,8 @@
 namespace ayt::render::detail
 {
 
-// Phase 2 — RGBA8 encoded-depth FBO + D24S8/D32F depth.
+// R32F encoded-depth FBO + D24S8/D32F depth. Unsupported R32F targets fail
+// closed; normalized/half-float fallbacks cannot retain distant Spot depth.
 // FO samples the color attachment after the caster view finishes (bgfx
 // unbinds the RT between views). A separate blit→resolve path is kept
 // for optional readback / tools, but must NOT gate sampling: a failed or
@@ -54,8 +55,10 @@ private:
     bgfx::TextureHandle     _color   = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle     _resolve = BGFX_INVALID_HANDLE;
     uint16_t                _size    = 0;
+    uint16_t                _resolveSize = 0;
     bool                    _lastBlitOk = false;
     const char*             _buildStamp = "";
+    const char*             _resolveBuildStamp = "";
 };
 
 } // namespace ayt::render::detail

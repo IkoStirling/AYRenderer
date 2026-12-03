@@ -1,6 +1,6 @@
 #pragma once
 namespace ayt::render {
-inline constexpr char kSsrCacheKey[] = "ssr_v5_single_diffuse_bounce";
+inline constexpr char kSsrCacheKey[] = "ssr_v7_continuous_distance_fade";
 inline constexpr char kSsrPhoskiaSource[] = R"PHOSKIA(
 material ScreenSpaceReflection {
     texture2d sceneColor
@@ -58,26 +58,44 @@ material ScreenSpaceReflection {
                     let hitWorld = sampleLod(worldPosition, hitUv, 0.0).xyz
                     let sceneZ = (ssrViewMatrix * vec4(hitWorld, 1.0)).z
                     let delta = ray.z - sceneZ
-                    // Bracket crossings only, with a finite thickness. Never accept
-                    // a ray already behind the first sampled surface or a sky texel.
-                    if (hitCoverage > 0.5 && previousDelta < 0.0 && delta >= 0.0 && delta < traceParams.z + abs(direction.z) * stride) {
+                    // Only covered geometry in the forward half-ray can supply
+                    // a refinement endpoint. The depth-direction test also holds
+                    // for rays toward the camera, without dividing by direction.z.
+                    let forwardSurface = hitCoverage > 0.5 && (sceneZ - origin.z) * direction.z >= 0.0
+                    if (forwardSurface && previousDelta < 0.0 && delta >= 0.0 && delta < traceParams.z + abs(direction.z) * stride) {
                         let low = max(float(i) * stride, 0.0)
                         let high = float(i + 1) * stride
                         let refinedUv = hitUv
-                        for (j in range(4)) {
-                            let mid = (low + high) * 0.5
-                            let refinedRay = origin + direction * mid
-                            let refinedClip = ssrProjectionMatrix * vec4(refinedRay, 1.0)
-                            let q = refinedClip.xy / max(refinedClip.w, 0.0001)
-                            refinedUv = vec2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5)
-                            let refinedWorld = sampleLod(worldPosition, refinedUv, 0.0).xyz
-                            let refinedZ = (ssrViewMatrix * vec4(refinedWorld, 1.0)).z
-                            if (refinedRay.z >= refinedZ) { high = mid } else { low = mid }
+                        // At the supported maximum stride (200/8) and minimum
+                        // thickness (.001), 16 bisections bound the interval below
+                        // half the thickness. Stop sampling once that bound holds.
+                        // 64 coarse steps x 16 refinements stays within budget 1024.
+                        for (j in range(16)) {
+                            if (high - low > traceParams.z * 0.5) {
+                                let mid = (low + high) * 0.5
+                                let refinedRay = origin + direction * mid
+                                let refinedClip = ssrProjectionMatrix * vec4(refinedRay, 1.0)
+                                let q = refinedClip.xy / max(refinedClip.w, 0.0001)
+                                refinedUv = vec2(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5)
+                                let refinedWorld = sampleLod(worldPosition, refinedUv, 0.0).xyz
+                                let refinedZ = (ssrViewMatrix * vec4(refinedWorld, 1.0)).z
+                                let refinedCoverage = sampleLod(geometryCoverage, refinedUv, 0.0).a
+                                // Empty pixels and foreground on the opposite side
+                                // of the ray origin must not replace a valid high.
+                                if (refinedCoverage > 0.5 && (refinedZ - origin.z) * direction.z >= 0.0 && refinedRay.z >= refinedZ) {
+                                    high = mid
+                                } else { low = mid }
+                            }
                         }
+                        // Compare and sample one final point. The last midpoint
+                        // may be the low endpoint and can fall in another pixel.
+                        let finalRay = origin + direction * high
+                        let finalClip = ssrProjectionMatrix * vec4(finalRay, 1.0)
+                        let finalNdc = finalClip.xy / max(finalClip.w, 0.0001)
+                        refinedUv = vec2(finalNdc.x * 0.5 + 0.5, 0.5 - finalNdc.y * 0.5)
                         let hitNormal = normalize(sampleLod(normalRoughness, refinedUv, 0.0).xyz * 2.0 - vec3(1.0))
                         let finalWorld = sampleLod(worldPosition, refinedUv, 0.0).xyz
                         let finalCoverage = sampleLod(geometryCoverage, refinedUv, 0.0).a
-                        let finalRay = origin + direction * high
                         let finalZ = (ssrViewMatrix * vec4(finalWorld, 1.0)).z
                         let validHit = step(0.5, finalCoverage)
                                      * (1.0 - step(traceParams.z, abs(finalRay.z - finalZ)))
@@ -85,14 +103,16 @@ material ScreenSpaceReflection {
                         let border = min(min(refinedUv.x, 1.0 - refinedUv.x), min(refinedUv.y, 1.0 - refinedUv.y))
                         let facing = smoothstep(0.0, 0.2, dot(hitNormal, R * -1.0))
                         confidence = smoothstep(0.0, 0.08, border) * facing * validHit
-                                   * (1.0 - float(i + 1) / traceParams.w)
+                                   * max(1.0 - high / traceParams.y, 0.0)
                                    * (1.0 - smoothstep(materialParams.y * 0.65, materialParams.y, nr.a))
                         hitColor = sampleLod(sceneColor, refinedUv, 0.0).rgb
                         // A rejected self hit must not terminate the ray before
                         // it reaches a different receiver farther along the screen.
                         found = validHit
                     }
-                    previousDelta = delta
+                    // Invalid depth is empty space, not a crossing reference.
+                    previousDelta = -traceParams.z
+                    if (forwardSurface) { previousDelta = delta }
                 } else { found = 1.0 }
             }
         }

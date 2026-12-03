@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AYShader/ShaderResource.h"
+#include "AYShader/ShaderProgramOwner.h"
 
 #include <AYMath/MathTypes.h>
 
@@ -15,9 +16,9 @@ namespace ayt::render::detail {
 class BGFXAdapter;
 
 // Internal UI GPU resources via ShaderResourcePool (same shaderc path as engine).
-// Flat/SDF program tokens borrow the pool cache, like built-in Pass tokens.
-// Closing or failed initialization resets these tokens; it never globally
-// releases a program another same-pool UI context may still use. The white
+// Flat/SDF programs explicitly retain their pool versions. Closing or failed
+// initialization drops only this context's ownership; other same-pool users
+// remain valid. The white
 // texture is private and is destroyed/reset on every shutdown or bool failure.
 class UiGpuContext {
 public:
@@ -90,11 +91,13 @@ private:
     uint16_t _whiteTexture = kInvalidIdx;
 
     ayt::shader::ShaderResource _shader;
+    ayt::shader::ShaderProgramOwner _shaderOwner;
     ayt::shader::BindingId      _texColorBinding = ayt::shader::InvalidBinding;
 
     // P2: SDF program + its 5 uniform bindings (resolved at initialize;
     // any Invalid binding fails init so tests go red on shader drift).
     ayt::shader::ShaderResource _sdfShader;
+    ayt::shader::ShaderProgramOwner _sdfShaderOwner;
     ayt::shader::BindingId      _sdfTexBinding    = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _sdfRadiusBinding = ayt::shader::InvalidBinding;
     ayt::shader::BindingId      _sdfStrokeBinding = ayt::shader::InvalidBinding;

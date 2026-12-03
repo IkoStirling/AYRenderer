@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 #include "detail/RenderPass.h"
 
 #include "AYMath/MathTypes.h"
@@ -58,10 +61,15 @@ private:
 
 // Deferred temporal surface pass. It owns one full-resolution RGBA16F
 // texture: xy = current-minus-previous UV excluding projection jitter,
-// z = the same surface's previous NDC depth.
-// w lower range = 0 for invalid history, otherwise
-// 1 + min(fwidth(previousDepth), 1). Transparent surfaces add 2 as a packed
-// reactive flag, including new transparent objects whose velocity is invalid.
+// z = the same surface's previous depth: 1-NDC for perspective, NDC for ortho.
+// w lower range = 0 for invalid history, otherwise 1+q, where
+// q=sqrt(g)/(1+sqrt(g)), g=fwidth(previous NDC)/max(abs(z),4 D24 ULPs).
+// Accepted opaque NDC footprint remains <0.05; q is bounded below 0.998.
+// Transparent surfaces add 2 as a packed reactive flag, including new
+// transparent objects whose velocity is invalid. Reactive lower code 2 keeps
+// velocity valid but marks its depth/footprint unusable by an opaque consumer.
+// Projection-kind changes
+// invalidate prior object/frame history before publishing another encoding.
 // The primitive-local footprint lets TAA distinguish depth slope from a cut.
 // Clear/missing draws are invalid, never implicitly stationary.
 // texture, borrows GBuffer depth through a non-owning FBO shell, and replays
@@ -116,10 +124,10 @@ private:
     void ensurePrograms(ayt::shader::ShaderResourcePool& pool);
     bool programsReady() const noexcept;
 
-    ayt::shader::ShaderResource _opaqueProgram;
-    ayt::shader::ShaderResource _cutoutProgram;
-    bool _opaqueAcquireFailed = false;
-    bool _cutoutAcquireFailed = false;
+    OwnedProgram _opaqueProgram;
+    OwnedProgram _cutoutProgram;
+    ProgramAcquireFailure _opaqueAcquireFailed;
+    ProgramAcquireFailure _cutoutAcquireFailed;
 
     bgfx::TextureHandle _velocityTexture = BGFX_INVALID_HANDLE;
     bgfx::FrameBufferHandle _velocityFbo = BGFX_INVALID_HANDLE;
@@ -142,6 +150,7 @@ private:
     bool _wasRequestedLastFrame = false;
     bool _producedThisFrame = false;
     bool _hasPreviousFrame = false;
+    bool _previousDepthPerspective = false;
     bool _firstDispatchLogged = false;
 };
 

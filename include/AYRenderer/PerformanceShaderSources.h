@@ -157,6 +157,7 @@ material PerformanceSurface {
   let uv=vec2(vUv.x,1.0-vUv.y)
   let position=sample(surfacePosition,uv)
   let coverage=sample(surfaceCoverage,uv).a
+  let receiveSurfaceShadows=coverage>=0.875
   let albedo=sample(surfaceAlbedo,uv)
   let normalRoughness=sample(surfaceNormal,uv)
   let rawN=normalRoughness.xyz*2.0-vec3(1.0)
@@ -209,7 +210,7 @@ material PerformanceSurface {
   let falloff=clamp(1.0-distance/performancePosition.w,0.0,1.0)
   let attenuation=falloff*falloff/max(distance*distance,max(0.01,performanceCone.w*performanceCone.w))*response
   let visibility=1.0
-  if(performanceDirection.w>0.5 && performanceContact.x>0.0 && performanceContact.w>0.0){
+  if(receiveSurfaceShadows && performanceDirection.w>0.5 && performanceContact.x>0.0 && performanceContact.w>0.0){
    let traceLength=min(distance,performanceContact.x)
    for(contactTap in range(8)){
     let fraction=(float(contactTap)+0.5)/8.0
@@ -221,12 +222,12 @@ material PerformanceSurface {
       let seen=sampleLod(contactPosition,contactUv,0.0).xyz
       let seenCoverage=sampleLod(contactCoverage,contactUv,0.0).a
       let gap=(performanceView*vec4(rayPoint-seen,0.0)).z
-      if(seenCoverage>0.999 && gap>performanceContact.z && gap<performanceContact.y){visibility=1.0-performanceContact.w}
+      if(seenCoverage>=0.5 && gap>performanceContact.z && gap<performanceContact.y){visibility=1.0-performanceContact.w}
      }
     }
    }
   }
-  if(performanceShadowSettings.x>0.5){
+  if(receiveSurfaceShadows && performanceShadowSettings.x>0.5){
    let clip=performanceShadow*vec4(position.xyz,1.0)
    let q=clip.xyz/max(clip.w,0.00001)
    let localUv=vec2(q.x*0.5+0.5,0.5-q.y*0.5)
@@ -242,12 +243,12 @@ material PerformanceSurface {
      let blockerSum=0.0;let blockers=0.0
      let centerDepth=sampleLod(shadowAtlas,shadowUv,0.0).r
      let centerDistance=performanceShadowDistance(centerDepth,performanceShadowArea)
-     if(centerDepth<0.999999 && centerDistance+performanceShadowAreaOptions.z<receiver){blockerSum=centerDistance;blockers=1.0}
+     if(centerDepth<1.0 && centerDistance+performanceShadowAreaOptions.z<receiver){blockerSum=centerDistance;blockers=1.0}
      for(blockerTap in range(int(performanceShadowAreaOptions.x),16)){
       let tap=clamp(shadowUv+performanceShadowOffset(blockerTap,performanceShadowAreaOptions.x)*search,performanceShadowRect.xy+edge,performanceShadowRect.zw-edge)
       let depth=sampleLod(shadowAtlas,tap,0.0).r
       let distance=performanceShadowDistance(depth,performanceShadowArea)
-      if(depth<0.999999 && distance+performanceShadowAreaOptions.z<receiver){blockerSum=blockerSum+distance;blockers=blockers+1.0}
+      if(depth<1.0 && distance+performanceShadowAreaOptions.z<receiver){blockerSum=blockerSum+distance;blockers=blockers+1.0}
      }
      visibility=1.0
      if(blockers>0.5){
@@ -260,13 +261,13 @@ material PerformanceSurface {
        let tap=clamp(shadowUv+performanceShadowOffset(filterTap,performanceShadowAreaOptions.x)*radius,performanceShadowRect.xy+edge,performanceShadowRect.zw-edge)
        let depth=sampleLod(shadowAtlas,tap,0.0).r
        let distance=performanceShadowDistance(depth,performanceShadowArea)
-       soft=soft+max(step(receiver-performanceShadowAreaOptions.z,distance),step(0.999999,depth))
+       soft=soft+max(step(receiver-performanceShadowAreaOptions.z,distance),step(1.0,depth))
       }
       visibility=soft/performanceShadowAreaOptions.x
      }
     } else if(performanceShadowSettings.z<0.001){
      let depth=sampleLod(shadowAtlas,shadowUv,0.0).r
-     visibility=max(1.0-step(depth+performanceShadowSettings.y,ref),step(0.999,depth))
+     visibility=max(1.0-step(depth+performanceShadowSettings.y,ref),step(1.0,depth))
     } else {
      let radius=performanceShadowSettings.z*performanceShadowSettings.w
      let edge=vec2(performanceShadowSettings.w*0.5)
@@ -277,7 +278,7 @@ material PerformanceSurface {
       if(j>=2){oy=1.0}
       let tap=clamp(shadowUv+vec2(ox,oy)*radius,performanceShadowRect.xy+edge,performanceShadowRect.zw-edge)
       let depth=sampleLod(shadowAtlas,tap,0.0).r
-      soft=soft+max(1.0-step(depth+performanceShadowSettings.y,ref),step(0.999,depth))
+      soft=soft+max(1.0-step(depth+performanceShadowSettings.y,ref),step(1.0,depth))
      }
      visibility=soft*0.25
     }

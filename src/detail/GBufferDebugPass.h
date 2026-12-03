@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // GBuffer attachment visualizer. When enabled, view 250 draws a fullscreen
 // backbuffer overlay after the normal frame passes and before editor UI.
 // Disabled mode remains zero-allocation and zero-draw.
@@ -87,7 +90,7 @@ private:
     bgfx::IndexBufferHandle    _fullscreenIB = BGFX_INVALID_HANDLE;
 
     // Lazy-acquired on first enabled execute after adapter initialization.
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
 
     // Cached bindings; InvalidBinding means unresolved/acquire failed.
     ayt::shader::BindingId      _uDebugChannel   = ayt::shader::InvalidBinding;
@@ -99,7 +102,7 @@ private:
     ayt::shader::BindingId      _tAuxiliary      = ayt::shader::InvalidBinding;
 
     // Latch so a failed acquire does not re-run shaderc every frame.
-    bool                        _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
 
     void ensureFullscreenQuad(BGFXAdapter& adapter);
     void ensureProgram(shader::ShaderResourcePool& pool);

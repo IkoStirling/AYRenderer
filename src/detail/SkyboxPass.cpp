@@ -200,7 +200,7 @@ void SkyboxPass::destroyResources(BGFXAdapter& adapter)
     _buildStamp  = "";
     _program.reset();
     _programReady         = false;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
     _tSkyEquirect         = ayt::shader::InvalidBinding;
     _uSkyMix              = ayt::shader::InvalidBinding;
     // §P5.5 D — cube binding IDs reset on destroy so the next
@@ -307,7 +307,7 @@ void SkyboxPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
     if (s_acquiredCacheKey != kSkyboxCacheKey) {
         _program.reset();
         _programReady         = false;
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         _tSkyEquirect         = ayt::shader::InvalidBinding;
         _uSkyMix              = ayt::shader::InvalidBinding;
         // §P5.5 D — cube bindings reset on cache-key bump so
@@ -318,14 +318,13 @@ void SkyboxPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
         s_acquiredCacheKey    = kSkyboxCacheKey;
     }
 
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
 
-    ayt::shader::ShaderResource acquired =
-        pool.acquire(kSkyboxPhoskiaSource, kSkyboxCacheKey);
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(kSkyboxPhoskiaSource, kSkyboxCacheKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[SkyboxPass] acquire failed; SkyboxPass will "
                      "run as no-op (no GPU draw). Errors:\n");
@@ -339,7 +338,7 @@ void SkyboxPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
                  "[SkyboxPass] program ready via Phoskia (cacheKey=%s)\n",
                  kSkyboxCacheKey);
 
-    _program      = acquired;
+    _program = std::move(acquired);
     _programReady = true;
 
     // §Skybox0 (2026-07-23) — lazy-resolve binding IDs after

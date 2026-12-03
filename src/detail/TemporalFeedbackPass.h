@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "AYRenderer/ColorStylizationSettings.h"
 #include "AYShader/ShaderResource.h"
 #include "detail/FullscreenPassGeometry.h"
@@ -39,7 +41,7 @@ private:
         PresentationStageFrame&) override;
     TemporalFeedbackSettings _settings;
     FullscreenPassGeometry _geometry;
-    shader::ShaderResource _program;
+    OwnedProgram _program;
     std::array<bgfx::FrameBufferHandle,2> _history{
         bgfx::FrameBufferHandle{BGFX_INVALID_HANDLE},bgfx::FrameBufferHandle{BGFX_INVALID_HANDLE}};
     uint16_t _width=0,_height=0,_x=0,_y=0,_retryFrames=0;

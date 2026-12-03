@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // §P5 B3 (2026-07-22) — LightingPass empty shell.
 // §P5 B5 (2026-07-22) — LightingPass fullscreen-triangle Lambert
 // directional light consumer.
@@ -205,9 +208,9 @@ private:
     // GBufferPass::_program at GBufferPass.h:157). Lazy-acquired by
     // ensureProgram(); consumed by execute() for the fullscreen
     // triangle submit.
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     bool _programReady      = false;  // mirror GBufferPass _acquireFailed semantics: _program.isValid() OR _programReady=true (set on success); failure path leaves _programReady=false
-    bool _programAcquireFailed = false;  // mirror GBufferPass _acquireFailed
+    ProgramAcquireFailure _programAcquireFailed;  // mirror GBufferPass _acquireFailed
     bool _producedThisFrame = false;
     std::string _programVariantKey;
 

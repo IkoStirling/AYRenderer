@@ -19,7 +19,7 @@ namespace ayt::render
 // Depth semantics MUST match ShadowDepthCodec / caster:
 //   refNdc01 = (clip.z / clip.w) * 0.5 + 0.5
 //   occluder = sample(shadowMap, uv).r
-//   lit when occluder >= 0.999 (cleared map) OR refNdc01 < occluder + bias
+//   lit when occluder >= 1.0 (cleared map) OR refNdc01 < occluder + bias
 //
 // Bind contract (tryBindShadowSampler):
 //   1. No shadowMap sampler on the program → no-op (pre-shadow shaders OK).
@@ -39,21 +39,10 @@ struct ShadowReceiverContract {
     static constexpr std::string_view kShadowPcfName     = "shadowPcf";
     static constexpr uint8_t          kShadowSamplerStage = 1;
 
-    // §P4 L12 (2026-08-24) — kClearedOccluderMin is the
-    // sentinel for "no occluder in this pixel ⇒ fully lit".
-    // ShadowMapResources clears the shadow color RT to
-    // 0xffffffff (RGBA8 = 1.0 in every channel) before each
-    // caster pass; depth values stored in .r are therefore
-    // exactly 1.0 in any pixel the caster never touched.
-    // The shader compares `occluder.r >= kClearedOccluderMin`
-    // to short-circuit "lit" without sampling depth. 0.999
-    // (vs the more obvious 0.9999 or 1.0) leaves headroom
-    // for half-precision FS round-off when shadow casts are
-    // RGBA8-encoded depths. Tightening this to >= 1.0 would
-    // cause self-shadow acne on the first frame after a
-    // shadowPass clear (RGBA8 round-off makes the encoded
-    // "1.0" actually 0.99853...).
-    static constexpr float kClearedOccluderMin = 0.999f;
+    /// R32F stores the clear value exactly. Only 1.0 is the empty-map
+    /// sentinel; valid Spot depths arbitrarily close to one still occlude.
+    /// PCF uses point samples and averages visibility after each comparison.
+    static constexpr float kClearedOccluderMin = 1.0f;
     static constexpr float kDefaultBias = ShadowSettings::kBiasDefault;
 
     // True when the draw item should sample the real shadow map.

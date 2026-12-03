@@ -24,7 +24,7 @@ bool bindGridFrame(PassExecContext& ctx,shader::ShaderResource& program,const Vo
 }
 bool VolumetricPass::beginFroxelInjection(PassExecContext& ctx,bgfx::FrameBufferHandle target,const VolumetricGridLayout& grid){
  auto& adapter=ctx.adapter;if(!grid.valid()||!BGFXAdapter::isValid(target))return false;
- if(!_froxelDensity.isValid())_froxelDensity=ctx.pool.acquire(kFroxelDensitySource,kFroxelDensityKey);
+ if(!_froxelDensity.isValid())_froxelDensity=acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kFroxelDensitySource,kFroxelDensityKey); });
  if(!_froxelDensity.isValid()||!bindGridFrame(ctx,_froxelDensity,grid,true))return false;
  configureFullscreenPassView(adapter,kInjectionViewId,target,0,0,grid.atlasWidth,grid.atlasHeight);adapter.setViewMode(kInjectionViewId,bgfx::ViewMode::Sequential);
  adapter.resetDrawScissor();_geometry.bind(adapter);adapter.setStateDepthTestAlways();shader::DrawCallContext submit;submit.viewId=kInjectionViewId;submit.state=0;_froxelDensity.submit(submit);
@@ -37,7 +37,7 @@ uint32_t VolumetricPass::finishFroxelIntegration(PassExecContext& ctx,bgfx::Fram
  if(!BGFXAdapter::isValid(fieldTexture)||!BGFXAdapter::isValid(output)||fieldTexture.idx==output.idx)return 0;
  ctx.frameGraph->markProduced(FgResourceId::FroxelField);
  fieldTexture=resolveHistory(ctx,fieldTexture,grid);
- if(!_froxelIntegration.isValid())_froxelIntegration=ctx.pool.acquire(kFroxelIntegrationSource,kFroxelIntegrationKey);
+ if(!_froxelIntegration.isValid())_froxelIntegration=acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kFroxelIntegrationSource,kFroxelIntegrationKey); });
  if(!_froxelIntegration.isValid()||!bindGridFrame(ctx,_froxelIntegration,grid,false))return 0;
  bool valid=true;const auto tex=[&](const char* n,bgfx::TextureHandle t){const auto b=_froxelIntegration.getTextureBinding(n);valid&=b!=shader::InvalidBinding;if(b!=shader::InvalidBinding)_froxelIntegration.setTexture(_froxelIntegration.getTextureStage(b),b,toShaderTexture(t));};
  tex("froxelField",fieldTexture);tex("worldPosition",gb.worldPosition);tex("geometryCoverage",gb.material);if(!valid)return 0;

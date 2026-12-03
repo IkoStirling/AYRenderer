@@ -151,12 +151,12 @@ uint32_t AutoExposurePass::execute(PassExecContext& ctx)
 
 void AutoExposurePass::ensureProgram(shader::ShaderResourcePool& pool)
 {
-    if (_program.isValid() || _programAcquireFailed) return;
-    ayt::shader::ShaderResource program = pool.acquire(
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) return;
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquire(
         ayt::render::kAutoExposurePhoskiaSource,
-        ayt::render::kAutoExposureCacheKey);
+        ayt::render::kAutoExposureCacheKey); }));
     if (!program.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr, "[AutoExposurePass] shader acquire failed\n");
         for (const std::string& error : pool.lastCompileErrors()) {
             std::fprintf(stderr, "[AutoExposurePass]   %s\n", error.c_str());
@@ -190,7 +190,7 @@ void AutoExposurePass::destroyResources(BGFXAdapter& adapter)
     _tPreviousExposure = ayt::shader::InvalidBinding;
     _uExposureRange = ayt::shader::InvalidBinding;
     _uAdaptation = ayt::shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
     _readIndex = 0;
     _generation = 0;
     invalidateHistory(ResourceInvalidationReason::Shutdown);

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 #include "AYShader/ShaderResource.h"
 #include "detail/RenderPass.h"
 
@@ -41,7 +44,7 @@ public:
 private:
     bgfx::VertexBufferHandle _fullscreenVB = BGFX_INVALID_HANDLE;
     bgfx::IndexBufferHandle _fullscreenIB = BGFX_INVALID_HANDLE;
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
 
     ayt::shader::BindingId _uHazeDensity = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _uHazeStrength = ayt::shader::InvalidBinding;
@@ -51,7 +54,7 @@ private:
     ayt::shader::BindingId _tWorldPosition = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _tGeometryCoverage = ayt::shader::InvalidBinding;
 
-    bool _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
     bool _producedThisFrame = false;
 
     void ensureFullscreenQuad(BGFXAdapter& adapter);

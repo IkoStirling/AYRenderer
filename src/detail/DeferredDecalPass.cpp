@@ -5,6 +5,7 @@
 #include "detail/BgfxMatrix.h"
 #include "detail/FgResource.h"
 #include "detail/DeferredDecalVisibility.h"
+#include "detail/GBufferLayout.h"
 namespace ayt::render::detail {
 bool DeferredDecalPass::prepare(BGFXAdapter& adapter,uint16_t width,uint16_t height,bgfx::TextureHandle depth,uint32_t generation) {
     if(!adapter.isInitialized()||adapter.isNoopBackend()||!width||!height||!BGFXAdapter::isValid(depth))return false;
@@ -12,13 +13,13 @@ bool DeferredDecalPass::prepare(BGFXAdapter& adapter,uint16_t width,uint16_t hei
     // Reject descriptors before releasing current targets or allocating any
     // replacement. Allocation failure still cleans partial targets and lets
     // the frame consume its unchanged base GBuffer instead.
-    if (!adapter.supportsRenderTargetTexture2D(width,height,bgfx::TextureFormat::RGBA8,sampler)
-        || !adapter.supportsRenderTargetTexture2D(width,height,bgfx::TextureFormat::RGBA16F,sampler)) return false;
+    for (const auto format : GBufferLayout::kColorFormats)
+        if (!adapter.supportsRenderTargetTexture2D(width,height,format,sampler)) return false;
     if(width==_width&&height==_height&&depth.idx==_depth.idx&&generation==_generation&&BGFXAdapter::isValid(_targets[0])&&BGFXAdapter::isValid(_targets[1]))return true;
     destroyResources(adapter);
     for(size_t t=0;t<2;++t) {
-        for(size_t i=0;i<4;++i) {
-            auto format=i==2?bgfx::TextureFormat::RGBA16F:bgfx::TextureFormat::RGBA8;
+        for(size_t i=0;i<GBufferLayout::kColorAttachmentCount;++i) {
+            const auto format=GBufferLayout::kColorFormats[i];
             _colors[t][i]=adapter.createRenderTargetTexture2D(width,height,format,sampler);
             if(!BGFXAdapter::isValid(_colors[t][i])){destroyResources(adapter);return false;}
         }
@@ -36,7 +37,7 @@ uint32_t DeferredDecalPass::execute(PassExecContext& ctx) {
     BlackboardGBufferView gb;
     if(!ctx.resourceBlackboard->resolveGBuffer(gb)||!BGFXAdapter::isValid(_targets[0])||!BGFXAdapter::isValid(_targets[1])||gb.depth.idx!=_depth.idx||gb.generation!=_generation||gb.width!=_width||gb.height!=_height)return 0;
     if(!_geometry.ensure(ctx.adapter))return 0;
-    if(!_program.isValid())_program=ctx.pool.acquire(kDeferredDecalPhoskiaSource,kDeferredDecalCacheKey);
+    if(!_program.isValid())_program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kDeferredDecalPhoskiaSource,kDeferredDecalCacheKey); });
     if(!_program.isValid())return 0;
     // Validate the complete transaction before the first draw. Missing resources
     // must not publish a partial/parity-mismatched GBuffer.

@@ -3,6 +3,7 @@
 #include "AYRenderer.h"
 #include "AYRenderer/RenderTypes.h"
 #include "detail/RenderPassContract.h"
+#include "detail/GBufferLayout.h"
 #include "detail/RenderPass.h"
 #include "detail/RenderPipelineFactory.h"
 #include "detail/RenderPipelinePolicy.h"
@@ -123,6 +124,35 @@ TEST_CASE(output_contracts_pin_transient_and_history_lifetimes)
     CHECK(presented != nullptr);
     CHECK(presented->lifetime == RenderPassResourceLifetime::External);
     CHECK(present->sideEffect);
+}
+
+TEST_CASE(gbuffer_decal_and_shadow_formats_match_the_physical_contract)
+{
+    using Format = ayt::render::detail::RenderPassResourceFormat;
+    using Layout = ayt::render::detail::GBufferLayout;
+    // Keep the existing serialized/internal enum values stable when extending.
+    CHECK(static_cast<uint8_t>(Format::D24S8) == 5u);
+    constexpr std::array ids = {RenderPassResourceId::GBufferAlbedo,
+        RenderPassResourceId::GBufferNormal, RenderPassResourceId::GBufferWorldPosition,
+        RenderPassResourceId::GBufferSurface};
+    constexpr std::array formats = {Format::RGBA8,Format::RGBA8,Format::RGBA32F,Format::RGBA16F};
+    constexpr std::array gpuFormats = {bgfx::TextureFormat::RGBA8,bgfx::TextureFormat::RGBA8,
+        bgfx::TextureFormat::RGBA32F,bgfx::TextureFormat::RGBA16F};
+    CHECK(Layout::kColorFormats == gpuFormats);
+    for (const auto slot : {RenderPassSlot::GBuffer,RenderPassSlot::DeferredDecal}) {
+        const auto* contract = renderPassContract(slot);
+        CHECK(contract != nullptr); if (!contract) return;
+        for (size_t i=0;i<ids.size();++i) {
+            const auto* write=findWrite(*contract,ids[i]);
+            CHECK(write != nullptr); if (!write) return;
+            CHECK(write->format == formats[i]);
+        }
+    }
+    const auto* shadow = renderPassContract(RenderPassSlot::Shadow);
+    CHECK(shadow != nullptr); if (!shadow) return;
+    const auto* atlas = findWrite(*shadow,RenderPassResourceId::ShadowAtlas);
+    CHECK(atlas != nullptr); if (!atlas) return;
+    CHECK(atlas->format == Format::R32F);
 }
 
 TEST_CASE(post_only_custom_pipeline_uses_imported_scene_boundary)

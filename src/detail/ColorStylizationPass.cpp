@@ -15,7 +15,7 @@ uint32_t ColorStylizationPass::execute(PassExecContext& ctx)
     const auto target=targets.target;const auto color=targets.input;
     if (!_program.isValid()) {
         if (_retryFrames) { --_retryFrames; return 0; }
-        _program = ctx.pool.acquire(kColorStylizationPhoskiaSource,kColorStylizationCacheKey);
+        _program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kColorStylizationPhoskiaSource,kColorStylizationCacheKey); });
         if (!_program.isValid()) {
             _retryFrames = 120;
             rateLimitedEarlyReturn("ColorStylizationPass", "shader unavailable; retaining presentation source");

@@ -24,7 +24,7 @@ bgfx::TextureHandle VolumetricPass::resolveHistory(PassExecContext& ctx,bgfx::Te
  if(!BGFXAdapter::isValid(target)||!BGFXAdapter::isValid(previous)){_historyState.invalidate();return current;}
  const auto old=ctx.adapter.getFboAttachment(previous,0),out=ctx.adapter.getFboAttachment(target,0);
  if(!BGFXAdapter::isValid(old)||!BGFXAdapter::isValid(out)||old.idx==out.idx||current.idx==out.idx){_historyState.invalidate();return current;}
- if(!_froxelHistory.isValid())_froxelHistory=ctx.pool.acquire(kFroxelHistorySource,kFroxelHistoryKey);
+ if(!_froxelHistory.isValid())_froxelHistory=acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kFroxelHistorySource,kFroxelHistoryKey); });
  if(!_froxelHistory.isValid()){_historyState.invalidate();return current;}
  const bool reuse=_historyState.reusable(ctx.frame,grid,ctx.adapter.gpuFrameCounter());
  const auto& before=reuse?_historyState.previous:ctx.frame;

@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include <AYRenderer/PerformanceLighting.h>
 #include <AYShader/ShaderResource.h>
 #include "detail/FullscreenPassGeometry.h"
@@ -9,7 +11,7 @@ public:
     uint32_t execute(PassExecContext& context);
     void destroy(BGFXAdapter& adapter) { _program.reset(); _geometry.destroy(adapter); }
 private:
-    shader::ShaderResource _program;
+    OwnedProgram _program;
     FullscreenPassGeometry _geometry;
 };
 } // namespace ayt::render::detail

@@ -249,15 +249,15 @@ material SimpleLitShadow {
         let o02 = sample(shadowMap, shadowUv + vec2(-tx, ty)).x
         let o12 = sample(shadowMap, shadowUv + vec2(0.0, ty)).x
         let o22 = sample(shadowMap, shadowUv + vec2(tx, ty)).x
-        let s00 = max(1.0 - step(o00 + bias, refNdc01), step(0.999, o00))
-        let s10 = max(1.0 - step(o10 + bias, refNdc01), step(0.999, o10))
-        let s20 = max(1.0 - step(o20 + bias, refNdc01), step(0.999, o20))
-        let s01 = max(1.0 - step(o01 + bias, refNdc01), step(0.999, o01))
-        let s11 = max(1.0 - step(o11 + bias, refNdc01), step(0.999, o11))
-        let s21 = max(1.0 - step(o21 + bias, refNdc01), step(0.999, o21))
-        let s02 = max(1.0 - step(o02 + bias, refNdc01), step(0.999, o02))
-        let s12 = max(1.0 - step(o12 + bias, refNdc01), step(0.999, o12))
-        let s22 = max(1.0 - step(o22 + bias, refNdc01), step(0.999, o22))
+        let s00 = max(1.0 - step(o00 + bias, refNdc01), step(1.0, o00))
+        let s10 = max(1.0 - step(o10 + bias, refNdc01), step(1.0, o10))
+        let s20 = max(1.0 - step(o20 + bias, refNdc01), step(1.0, o20))
+        let s01 = max(1.0 - step(o01 + bias, refNdc01), step(1.0, o01))
+        let s11 = max(1.0 - step(o11 + bias, refNdc01), step(1.0, o11))
+        let s21 = max(1.0 - step(o21 + bias, refNdc01), step(1.0, o21))
+        let s02 = max(1.0 - step(o02 + bias, refNdc01), step(1.0, o02))
+        let s12 = max(1.0 - step(o12 + bias, refNdc01), step(1.0, o12))
+        let s22 = max(1.0 - step(o22 + bias, refNdc01), step(1.0, o22))
         let shadowSoft = (s00 + s10 + s20 + s01 + s11 + s21 + s02 + s12 + s22) * (1.0 / 9.0)
         let shadowHard = s11
         let shadowFilt = mix(shadowHard, shadowSoft, shadowPcf.x)
@@ -316,7 +316,7 @@ SAMPLER2D(shadowMap, 1);
 float shadowTap(vec2 uv, float refNdc01, float bias)
 {
     float occluder = texture2D(shadowMap, uv).x;
-    float cleared = step(0.999, occluder);
+    float cleared = step(1.0, occluder);
     float inShadow = step(occluder + bias, refNdc01);
     return max(1.0 - inShadow, cleared);
 }
@@ -363,6 +363,6 @@ void main()
 }
 )";
 
-inline constexpr const char* kSimpleLitShadowScCacheKey = "simple_lit_shadow_bgfx_sc_v8_vec4_abi";
+inline constexpr const char* kSimpleLitShadowScCacheKey = "simple_lit_shadow_bgfx_sc_v9_r32f_clear";
 
 } // namespace ayt::render

@@ -88,7 +88,7 @@ const char* const kLightingBuildStampCStr = kLightingBuildStamp;
 //   v24 uniform T name[N]; v25 mat4 let (not mat4x4); v26 mix(vec2,?)
 //   overloads (missing ? float _rectUv ? HLSL .y subscript fail).
 static constexpr const char* kLightingCacheKey =
-    "lighting_v36_material_soft_diffuse";
+    "lighting_v40_receive_shadow_modes";
 
 // �P5.5 B (2026-07-23) ? Bug fix #3: single source of truth for
 // cache-key string equality tests. The extern is declared in
@@ -257,7 +257,7 @@ material Lighting {
         let ambientFlat = vec3(0.03, 0.03, 0.03)
         let ambientCube = sample(envCube, N).rgb * ambientStrength.x * cubeActive.x
         let legacyAmbient = ambientFlat + ambientCube
-        // �P5 B5.5 v16 ??worldPos from GBuffer RT2 (RGBA16F raw xyz).
+        // �P5 B5.5 v16 ??worldPos from GBuffer RT2 (RGBA32F raw xyz).
         let worldPos = worldSample.xyz
         // �P5.5 C (2026-07-23) ??per-light shadow factor helper.
         // Each light slot i computes its own shadow factor by
@@ -278,6 +278,7 @@ material Lighting {
         // + `shadowBias` + `shadowMap` is byte-equivalent to the
         // pre-C 9-tap key-only path.
         let _world = vec4(worldPos, 1.0)
+        let receiveShadow = step(0.875, surface.a)
         let _tx = shadowMapTexel.x
         let _ty = shadowMapTexel.y
         let _globalBias = shadowBias.x
@@ -296,11 +297,11 @@ material Lighting {
         let _safeUv0 = vec2(
             max(shadowAtlasRects[0].x + _tx * 1.5, min(shadowAtlasRects[0].z - _tx * 1.5, _rectUv0.x)),
             max(shadowAtlasRects[0].y + _ty * 1.5, min(shadowAtlasRects[0].w - _ty * 1.5, _rectUv0.y)))
-        let _inMap0 = step(0.0001, _clip0.w)
+        let _inMap0 = step(0.0001, _clip0.w) * receiveShadow
                     * step(0.0, _altUv0.x) * step(_altUv0.x, 1.0)
                     * step(0.0, _altUv0.y) * step(_altUv0.y, 1.0)
                     * step(0.0, _ref0) * step(_ref0, 1.0)
-        let _bias0 = shadowBiases[0].x * step(0.0001, shadowBiases[0].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[0].x))
+        let _bias0 = mix(_globalBias, shadowBiases[0].x, 1.0 - step(shadowBiases[0].x, 0.0))
         let _s0a = sample(shadowMap, _safeUv0 + vec2(-_tx, -_ty)).x
         let _s0b = sample(shadowMap, _safeUv0 + vec2(0.0, -_ty)).x
         let _s0c = sample(shadowMap, _safeUv0 + vec2(_tx, -_ty)).x
@@ -310,15 +311,15 @@ material Lighting {
         let _s0g = sample(shadowMap, _safeUv0 + vec2(-_tx, _ty)).x
         let _s0h = sample(shadowMap, _safeUv0 + vec2(0.0, _ty)).x
         let _s0i = sample(shadowMap, _safeUv0 + vec2(_tx, _ty)).x
-        let _t0a = max(1.0 - step(_s0a + _bias0, _ref0), step(0.999, _s0a))
-        let _t0b = max(1.0 - step(_s0b + _bias0, _ref0), step(0.999, _s0b))
-        let _t0c = max(1.0 - step(_s0c + _bias0, _ref0), step(0.999, _s0c))
-        let _t0d = max(1.0 - step(_s0d + _bias0, _ref0), step(0.999, _s0d))
-        let _t0e = max(1.0 - step(_s0e + _bias0, _ref0), step(0.999, _s0e))
-        let _t0f = max(1.0 - step(_s0f + _bias0, _ref0), step(0.999, _s0f))
-        let _t0g = max(1.0 - step(_s0g + _bias0, _ref0), step(0.999, _s0g))
-        let _t0h = max(1.0 - step(_s0h + _bias0, _ref0), step(0.999, _s0h))
-        let _t0i = max(1.0 - step(_s0i + _bias0, _ref0), step(0.999, _s0i))
+        let _t0a = max(1.0 - step(_s0a + _bias0, _ref0), step(1.0, _s0a))
+        let _t0b = max(1.0 - step(_s0b + _bias0, _ref0), step(1.0, _s0b))
+        let _t0c = max(1.0 - step(_s0c + _bias0, _ref0), step(1.0, _s0c))
+        let _t0d = max(1.0 - step(_s0d + _bias0, _ref0), step(1.0, _s0d))
+        let _t0e = max(1.0 - step(_s0e + _bias0, _ref0), step(1.0, _s0e))
+        let _t0f = max(1.0 - step(_s0f + _bias0, _ref0), step(1.0, _s0f))
+        let _t0g = max(1.0 - step(_s0g + _bias0, _ref0), step(1.0, _s0g))
+        let _t0h = max(1.0 - step(_s0h + _bias0, _ref0), step(1.0, _s0h))
+        let _t0i = max(1.0 - step(_s0i + _bias0, _ref0), step(1.0, _s0i))
         let _soft0 = (_t0a + _t0b + _t0c + _t0d + _t0e + _t0f + _t0g + _t0h + _t0i) * (1.0 / 9.0)
         let _shadow0 = mix(1.0, mix(_t0e, _soft0, shadowPcf.x), _inMap0)
         let perLightShadow0 = mix(vec4(1.0), vec4(_shadow0), step(0.5, shadowProjectionCount.x))
@@ -336,11 +337,11 @@ material Lighting {
         let _safeUv1 = vec2(
             max(shadowAtlasRects[1].x + _tx * 1.5, min(shadowAtlasRects[1].z - _tx * 1.5, _rectUv1.x)),
             max(shadowAtlasRects[1].y + _ty * 1.5, min(shadowAtlasRects[1].w - _ty * 1.5, _rectUv1.y)))
-        let _inMap1 = step(0.0001, _clip1.w)
+        let _inMap1 = step(0.0001, _clip1.w) * receiveShadow
                     * step(0.0, _altUv1.x) * step(_altUv1.x, 1.0)
                     * step(0.0, _altUv1.y) * step(_altUv1.y, 1.0)
                     * step(0.0, _ref1) * step(_ref1, 1.0)
-        let _bias1 = shadowBiases[1].x * step(0.0001, shadowBiases[1].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[1].x))
+        let _bias1 = mix(_globalBias, shadowBiases[1].x, 1.0 - step(shadowBiases[1].x, 0.0))
         let _s1a = sample(shadowMap, _safeUv1 + vec2(-_tx, -_ty)).x
         let _s1b = sample(shadowMap, _safeUv1 + vec2(0.0, -_ty)).x
         let _s1c = sample(shadowMap, _safeUv1 + vec2(_tx, -_ty)).x
@@ -350,15 +351,15 @@ material Lighting {
         let _s1g = sample(shadowMap, _safeUv1 + vec2(-_tx, _ty)).x
         let _s1h = sample(shadowMap, _safeUv1 + vec2(0.0, _ty)).x
         let _s1i = sample(shadowMap, _safeUv1 + vec2(_tx, _ty)).x
-        let _t1a = max(1.0 - step(_s1a + _bias1, _ref1), step(0.999, _s1a))
-        let _t1b = max(1.0 - step(_s1b + _bias1, _ref1), step(0.999, _s1b))
-        let _t1c = max(1.0 - step(_s1c + _bias1, _ref1), step(0.999, _s1c))
-        let _t1d = max(1.0 - step(_s1d + _bias1, _ref1), step(0.999, _s1d))
-        let _t1e = max(1.0 - step(_s1e + _bias1, _ref1), step(0.999, _s1e))
-        let _t1f = max(1.0 - step(_s1f + _bias1, _ref1), step(0.999, _s1f))
-        let _t1g = max(1.0 - step(_s1g + _bias1, _ref1), step(0.999, _s1g))
-        let _t1h = max(1.0 - step(_s1h + _bias1, _ref1), step(0.999, _s1h))
-        let _t1i = max(1.0 - step(_s1i + _bias1, _ref1), step(0.999, _s1i))
+        let _t1a = max(1.0 - step(_s1a + _bias1, _ref1), step(1.0, _s1a))
+        let _t1b = max(1.0 - step(_s1b + _bias1, _ref1), step(1.0, _s1b))
+        let _t1c = max(1.0 - step(_s1c + _bias1, _ref1), step(1.0, _s1c))
+        let _t1d = max(1.0 - step(_s1d + _bias1, _ref1), step(1.0, _s1d))
+        let _t1e = max(1.0 - step(_s1e + _bias1, _ref1), step(1.0, _s1e))
+        let _t1f = max(1.0 - step(_s1f + _bias1, _ref1), step(1.0, _s1f))
+        let _t1g = max(1.0 - step(_s1g + _bias1, _ref1), step(1.0, _s1g))
+        let _t1h = max(1.0 - step(_s1h + _bias1, _ref1), step(1.0, _s1h))
+        let _t1i = max(1.0 - step(_s1i + _bias1, _ref1), step(1.0, _s1i))
         let _soft1 = (_t1a + _t1b + _t1c + _t1d + _t1e + _t1f + _t1g + _t1h + _t1i) * (1.0 / 9.0)
         let _shadow1 = mix(1.0, mix(_t1e, _soft1, shadowPcf.x), _inMap1)
         let perLightShadow1 = mix(vec4(1.0), vec4(_shadow1), step(1.5, shadowProjectionCount.x))
@@ -376,11 +377,11 @@ material Lighting {
         let _safeUv2 = vec2(
             max(shadowAtlasRects[2].x + _tx * 1.5, min(shadowAtlasRects[2].z - _tx * 1.5, _rectUv2.x)),
             max(shadowAtlasRects[2].y + _ty * 1.5, min(shadowAtlasRects[2].w - _ty * 1.5, _rectUv2.y)))
-        let _inMap2 = step(0.0001, _clip2.w)
+        let _inMap2 = step(0.0001, _clip2.w) * receiveShadow
                     * step(0.0, _altUv2.x) * step(_altUv2.x, 1.0)
                     * step(0.0, _altUv2.y) * step(_altUv2.y, 1.0)
                     * step(0.0, _ref2) * step(_ref2, 1.0)
-        let _bias2 = shadowBiases[2].x * step(0.0001, shadowBiases[2].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[2].x))
+        let _bias2 = mix(_globalBias, shadowBiases[2].x, 1.0 - step(shadowBiases[2].x, 0.0))
         let _s2a = sample(shadowMap, _safeUv2 + vec2(-_tx, -_ty)).x
         let _s2b = sample(shadowMap, _safeUv2 + vec2(0.0, -_ty)).x
         let _s2c = sample(shadowMap, _safeUv2 + vec2(_tx, -_ty)).x
@@ -390,15 +391,15 @@ material Lighting {
         let _s2g = sample(shadowMap, _safeUv2 + vec2(-_tx, _ty)).x
         let _s2h = sample(shadowMap, _safeUv2 + vec2(0.0, _ty)).x
         let _s2i = sample(shadowMap, _safeUv2 + vec2(_tx, _ty)).x
-        let _t2a = max(1.0 - step(_s2a + _bias2, _ref2), step(0.999, _s2a))
-        let _t2b = max(1.0 - step(_s2b + _bias2, _ref2), step(0.999, _s2b))
-        let _t2c = max(1.0 - step(_s2c + _bias2, _ref2), step(0.999, _s2c))
-        let _t2d = max(1.0 - step(_s2d + _bias2, _ref2), step(0.999, _s2d))
-        let _t2e = max(1.0 - step(_s2e + _bias2, _ref2), step(0.999, _s2e))
-        let _t2f = max(1.0 - step(_s2f + _bias2, _ref2), step(0.999, _s2f))
-        let _t2g = max(1.0 - step(_s2g + _bias2, _ref2), step(0.999, _s2g))
-        let _t2h = max(1.0 - step(_s2h + _bias2, _ref2), step(0.999, _s2h))
-        let _t2i = max(1.0 - step(_s2i + _bias2, _ref2), step(0.999, _s2i))
+        let _t2a = max(1.0 - step(_s2a + _bias2, _ref2), step(1.0, _s2a))
+        let _t2b = max(1.0 - step(_s2b + _bias2, _ref2), step(1.0, _s2b))
+        let _t2c = max(1.0 - step(_s2c + _bias2, _ref2), step(1.0, _s2c))
+        let _t2d = max(1.0 - step(_s2d + _bias2, _ref2), step(1.0, _s2d))
+        let _t2e = max(1.0 - step(_s2e + _bias2, _ref2), step(1.0, _s2e))
+        let _t2f = max(1.0 - step(_s2f + _bias2, _ref2), step(1.0, _s2f))
+        let _t2g = max(1.0 - step(_s2g + _bias2, _ref2), step(1.0, _s2g))
+        let _t2h = max(1.0 - step(_s2h + _bias2, _ref2), step(1.0, _s2h))
+        let _t2i = max(1.0 - step(_s2i + _bias2, _ref2), step(1.0, _s2i))
         let _soft2 = (_t2a + _t2b + _t2c + _t2d + _t2e + _t2f + _t2g + _t2h + _t2i) * (1.0 / 9.0)
         let _shadow2 = mix(1.0, mix(_t2e, _soft2, shadowPcf.x), _inMap2)
         let perLightShadow2 = mix(vec4(1.0), vec4(_shadow2), step(2.5, shadowProjectionCount.x))
@@ -416,11 +417,11 @@ material Lighting {
         let _safeUv3 = vec2(
             max(shadowAtlasRects[3].x + _tx * 1.5, min(shadowAtlasRects[3].z - _tx * 1.5, _rectUv3.x)),
             max(shadowAtlasRects[3].y + _ty * 1.5, min(shadowAtlasRects[3].w - _ty * 1.5, _rectUv3.y)))
-        let _inMap3 = step(0.0001, _clip3.w)
+        let _inMap3 = step(0.0001, _clip3.w) * receiveShadow
                     * step(0.0, _altUv3.x) * step(_altUv3.x, 1.0)
                     * step(0.0, _altUv3.y) * step(_altUv3.y, 1.0)
                     * step(0.0, _ref3) * step(_ref3, 1.0)
-        let _bias3 = shadowBiases[3].x * step(0.0001, shadowBiases[3].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[3].x))
+        let _bias3 = mix(_globalBias, shadowBiases[3].x, 1.0 - step(shadowBiases[3].x, 0.0))
         let _s3a = sample(shadowMap, _safeUv3 + vec2(-_tx, -_ty)).x
         let _s3b = sample(shadowMap, _safeUv3 + vec2(0.0, -_ty)).x
         let _s3c = sample(shadowMap, _safeUv3 + vec2(_tx, -_ty)).x
@@ -430,15 +431,15 @@ material Lighting {
         let _s3g = sample(shadowMap, _safeUv3 + vec2(-_tx, _ty)).x
         let _s3h = sample(shadowMap, _safeUv3 + vec2(0.0, _ty)).x
         let _s3i = sample(shadowMap, _safeUv3 + vec2(_tx, _ty)).x
-        let _t3a = max(1.0 - step(_s3a + _bias3, _ref3), step(0.999, _s3a))
-        let _t3b = max(1.0 - step(_s3b + _bias3, _ref3), step(0.999, _s3b))
-        let _t3c = max(1.0 - step(_s3c + _bias3, _ref3), step(0.999, _s3c))
-        let _t3d = max(1.0 - step(_s3d + _bias3, _ref3), step(0.999, _s3d))
-        let _t3e = max(1.0 - step(_s3e + _bias3, _ref3), step(0.999, _s3e))
-        let _t3f = max(1.0 - step(_s3f + _bias3, _ref3), step(0.999, _s3f))
-        let _t3g = max(1.0 - step(_s3g + _bias3, _ref3), step(0.999, _s3g))
-        let _t3h = max(1.0 - step(_s3h + _bias3, _ref3), step(0.999, _s3h))
-        let _t3i = max(1.0 - step(_s3i + _bias3, _ref3), step(0.999, _s3i))
+        let _t3a = max(1.0 - step(_s3a + _bias3, _ref3), step(1.0, _s3a))
+        let _t3b = max(1.0 - step(_s3b + _bias3, _ref3), step(1.0, _s3b))
+        let _t3c = max(1.0 - step(_s3c + _bias3, _ref3), step(1.0, _s3c))
+        let _t3d = max(1.0 - step(_s3d + _bias3, _ref3), step(1.0, _s3d))
+        let _t3e = max(1.0 - step(_s3e + _bias3, _ref3), step(1.0, _s3e))
+        let _t3f = max(1.0 - step(_s3f + _bias3, _ref3), step(1.0, _s3f))
+        let _t3g = max(1.0 - step(_s3g + _bias3, _ref3), step(1.0, _s3g))
+        let _t3h = max(1.0 - step(_s3h + _bias3, _ref3), step(1.0, _s3h))
+        let _t3i = max(1.0 - step(_s3i + _bias3, _ref3), step(1.0, _s3i))
         let _soft3 = (_t3a + _t3b + _t3c + _t3d + _t3e + _t3f + _t3g + _t3h + _t3i) * (1.0 / 9.0)
         let _shadow3 = mix(1.0, mix(_t3e, _soft3, shadowPcf.x), _inMap3)
         let perLightShadow3 = mix(vec4(1.0), vec4(_shadow3), step(3.5, shadowProjectionCount.x))
@@ -456,11 +457,11 @@ material Lighting {
         let _safeUv4 = vec2(
             max(shadowAtlasRects[4].x + _tx * 1.5, min(shadowAtlasRects[4].z - _tx * 1.5, _rectUv4.x)),
             max(shadowAtlasRects[4].y + _ty * 1.5, min(shadowAtlasRects[4].w - _ty * 1.5, _rectUv4.y)))
-        let _inMap4 = step(0.0001, _clip4.w)
+        let _inMap4 = step(0.0001, _clip4.w) * receiveShadow
                     * step(0.0, _altUv4.x) * step(_altUv4.x, 1.0)
                     * step(0.0, _altUv4.y) * step(_altUv4.y, 1.0)
                     * step(0.0, _ref4) * step(_ref4, 1.0)
-        let _bias4 = shadowBiases[4].x * step(0.0001, shadowBiases[4].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[4].x))
+        let _bias4 = mix(_globalBias, shadowBiases[4].x, 1.0 - step(shadowBiases[4].x, 0.0))
         let _s4a = sample(shadowMap, _safeUv4 + vec2(-_tx, -_ty)).x
         let _s4b = sample(shadowMap, _safeUv4 + vec2(0.0, -_ty)).x
         let _s4c = sample(shadowMap, _safeUv4 + vec2(_tx, -_ty)).x
@@ -470,15 +471,15 @@ material Lighting {
         let _s4g = sample(shadowMap, _safeUv4 + vec2(-_tx, _ty)).x
         let _s4h = sample(shadowMap, _safeUv4 + vec2(0.0, _ty)).x
         let _s4i = sample(shadowMap, _safeUv4 + vec2(_tx, _ty)).x
-        let _t4a = max(1.0 - step(_s4a + _bias4, _ref4), step(0.999, _s4a))
-        let _t4b = max(1.0 - step(_s4b + _bias4, _ref4), step(0.999, _s4b))
-        let _t4c = max(1.0 - step(_s4c + _bias4, _ref4), step(0.999, _s4c))
-        let _t4d = max(1.0 - step(_s4d + _bias4, _ref4), step(0.999, _s4d))
-        let _t4e = max(1.0 - step(_s4e + _bias4, _ref4), step(0.999, _s4e))
-        let _t4f = max(1.0 - step(_s4f + _bias4, _ref4), step(0.999, _s4f))
-        let _t4g = max(1.0 - step(_s4g + _bias4, _ref4), step(0.999, _s4g))
-        let _t4h = max(1.0 - step(_s4h + _bias4, _ref4), step(0.999, _s4h))
-        let _t4i = max(1.0 - step(_s4i + _bias4, _ref4), step(0.999, _s4i))
+        let _t4a = max(1.0 - step(_s4a + _bias4, _ref4), step(1.0, _s4a))
+        let _t4b = max(1.0 - step(_s4b + _bias4, _ref4), step(1.0, _s4b))
+        let _t4c = max(1.0 - step(_s4c + _bias4, _ref4), step(1.0, _s4c))
+        let _t4d = max(1.0 - step(_s4d + _bias4, _ref4), step(1.0, _s4d))
+        let _t4e = max(1.0 - step(_s4e + _bias4, _ref4), step(1.0, _s4e))
+        let _t4f = max(1.0 - step(_s4f + _bias4, _ref4), step(1.0, _s4f))
+        let _t4g = max(1.0 - step(_s4g + _bias4, _ref4), step(1.0, _s4g))
+        let _t4h = max(1.0 - step(_s4h + _bias4, _ref4), step(1.0, _s4h))
+        let _t4i = max(1.0 - step(_s4i + _bias4, _ref4), step(1.0, _s4i))
         let _soft4 = (_t4a + _t4b + _t4c + _t4d + _t4e + _t4f + _t4g + _t4h + _t4i) * (1.0 / 9.0)
         let _shadow4 = mix(1.0, mix(_t4e, _soft4, shadowPcf.x), _inMap4)
         let perLightShadow4 = mix(vec4(1.0), vec4(_shadow4), step(4.5, shadowProjectionCount.x))
@@ -496,11 +497,11 @@ material Lighting {
         let _safeUv5 = vec2(
             max(shadowAtlasRects[5].x + _tx * 1.5, min(shadowAtlasRects[5].z - _tx * 1.5, _rectUv5.x)),
             max(shadowAtlasRects[5].y + _ty * 1.5, min(shadowAtlasRects[5].w - _ty * 1.5, _rectUv5.y)))
-        let _inMap5 = step(0.0001, _clip5.w)
+        let _inMap5 = step(0.0001, _clip5.w) * receiveShadow
                     * step(0.0, _altUv5.x) * step(_altUv5.x, 1.0)
                     * step(0.0, _altUv5.y) * step(_altUv5.y, 1.0)
                     * step(0.0, _ref5) * step(_ref5, 1.0)
-        let _bias5 = shadowBiases[5].x * step(0.0001, shadowBiases[5].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[5].x))
+        let _bias5 = mix(_globalBias, shadowBiases[5].x, 1.0 - step(shadowBiases[5].x, 0.0))
         let _s5a = sample(shadowMap, _safeUv5 + vec2(-_tx, -_ty)).x
         let _s5b = sample(shadowMap, _safeUv5 + vec2(0.0, -_ty)).x
         let _s5c = sample(shadowMap, _safeUv5 + vec2(_tx, -_ty)).x
@@ -510,15 +511,15 @@ material Lighting {
         let _s5g = sample(shadowMap, _safeUv5 + vec2(-_tx, _ty)).x
         let _s5h = sample(shadowMap, _safeUv5 + vec2(0.0, _ty)).x
         let _s5i = sample(shadowMap, _safeUv5 + vec2(_tx, _ty)).x
-        let _t5a = max(1.0 - step(_s5a + _bias5, _ref5), step(0.999, _s5a))
-        let _t5b = max(1.0 - step(_s5b + _bias5, _ref5), step(0.999, _s5b))
-        let _t5c = max(1.0 - step(_s5c + _bias5, _ref5), step(0.999, _s5c))
-        let _t5d = max(1.0 - step(_s5d + _bias5, _ref5), step(0.999, _s5d))
-        let _t5e = max(1.0 - step(_s5e + _bias5, _ref5), step(0.999, _s5e))
-        let _t5f = max(1.0 - step(_s5f + _bias5, _ref5), step(0.999, _s5f))
-        let _t5g = max(1.0 - step(_s5g + _bias5, _ref5), step(0.999, _s5g))
-        let _t5h = max(1.0 - step(_s5h + _bias5, _ref5), step(0.999, _s5h))
-        let _t5i = max(1.0 - step(_s5i + _bias5, _ref5), step(0.999, _s5i))
+        let _t5a = max(1.0 - step(_s5a + _bias5, _ref5), step(1.0, _s5a))
+        let _t5b = max(1.0 - step(_s5b + _bias5, _ref5), step(1.0, _s5b))
+        let _t5c = max(1.0 - step(_s5c + _bias5, _ref5), step(1.0, _s5c))
+        let _t5d = max(1.0 - step(_s5d + _bias5, _ref5), step(1.0, _s5d))
+        let _t5e = max(1.0 - step(_s5e + _bias5, _ref5), step(1.0, _s5e))
+        let _t5f = max(1.0 - step(_s5f + _bias5, _ref5), step(1.0, _s5f))
+        let _t5g = max(1.0 - step(_s5g + _bias5, _ref5), step(1.0, _s5g))
+        let _t5h = max(1.0 - step(_s5h + _bias5, _ref5), step(1.0, _s5h))
+        let _t5i = max(1.0 - step(_s5i + _bias5, _ref5), step(1.0, _s5i))
         let _soft5 = (_t5a + _t5b + _t5c + _t5d + _t5e + _t5f + _t5g + _t5h + _t5i) * (1.0 / 9.0)
         let _shadow5 = mix(1.0, mix(_t5e, _soft5, shadowPcf.x), _inMap5)
         let perLightShadow5 = mix(vec4(1.0), vec4(_shadow5), step(5.5, shadowProjectionCount.x))
@@ -536,11 +537,11 @@ material Lighting {
         let _safeUv6 = vec2(
             max(shadowAtlasRects[6].x + _tx * 1.5, min(shadowAtlasRects[6].z - _tx * 1.5, _rectUv6.x)),
             max(shadowAtlasRects[6].y + _ty * 1.5, min(shadowAtlasRects[6].w - _ty * 1.5, _rectUv6.y)))
-        let _inMap6 = step(0.0001, _clip6.w)
+        let _inMap6 = step(0.0001, _clip6.w) * receiveShadow
                     * step(0.0, _altUv6.x) * step(_altUv6.x, 1.0)
                     * step(0.0, _altUv6.y) * step(_altUv6.y, 1.0)
                     * step(0.0, _ref6) * step(_ref6, 1.0)
-        let _bias6 = shadowBiases[6].x * step(0.0001, shadowBiases[6].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[6].x))
+        let _bias6 = mix(_globalBias, shadowBiases[6].x, 1.0 - step(shadowBiases[6].x, 0.0))
         let _s6a = sample(shadowMap, _safeUv6 + vec2(-_tx, -_ty)).x
         let _s6b = sample(shadowMap, _safeUv6 + vec2(0.0, -_ty)).x
         let _s6c = sample(shadowMap, _safeUv6 + vec2(_tx, -_ty)).x
@@ -550,15 +551,15 @@ material Lighting {
         let _s6g = sample(shadowMap, _safeUv6 + vec2(-_tx, _ty)).x
         let _s6h = sample(shadowMap, _safeUv6 + vec2(0.0, _ty)).x
         let _s6i = sample(shadowMap, _safeUv6 + vec2(_tx, _ty)).x
-        let _t6a = max(1.0 - step(_s6a + _bias6, _ref6), step(0.999, _s6a))
-        let _t6b = max(1.0 - step(_s6b + _bias6, _ref6), step(0.999, _s6b))
-        let _t6c = max(1.0 - step(_s6c + _bias6, _ref6), step(0.999, _s6c))
-        let _t6d = max(1.0 - step(_s6d + _bias6, _ref6), step(0.999, _s6d))
-        let _t6e = max(1.0 - step(_s6e + _bias6, _ref6), step(0.999, _s6e))
-        let _t6f = max(1.0 - step(_s6f + _bias6, _ref6), step(0.999, _s6f))
-        let _t6g = max(1.0 - step(_s6g + _bias6, _ref6), step(0.999, _s6g))
-        let _t6h = max(1.0 - step(_s6h + _bias6, _ref6), step(0.999, _s6h))
-        let _t6i = max(1.0 - step(_s6i + _bias6, _ref6), step(0.999, _s6i))
+        let _t6a = max(1.0 - step(_s6a + _bias6, _ref6), step(1.0, _s6a))
+        let _t6b = max(1.0 - step(_s6b + _bias6, _ref6), step(1.0, _s6b))
+        let _t6c = max(1.0 - step(_s6c + _bias6, _ref6), step(1.0, _s6c))
+        let _t6d = max(1.0 - step(_s6d + _bias6, _ref6), step(1.0, _s6d))
+        let _t6e = max(1.0 - step(_s6e + _bias6, _ref6), step(1.0, _s6e))
+        let _t6f = max(1.0 - step(_s6f + _bias6, _ref6), step(1.0, _s6f))
+        let _t6g = max(1.0 - step(_s6g + _bias6, _ref6), step(1.0, _s6g))
+        let _t6h = max(1.0 - step(_s6h + _bias6, _ref6), step(1.0, _s6h))
+        let _t6i = max(1.0 - step(_s6i + _bias6, _ref6), step(1.0, _s6i))
         let _soft6 = (_t6a + _t6b + _t6c + _t6d + _t6e + _t6f + _t6g + _t6h + _t6i) * (1.0 / 9.0)
         let _shadow6 = mix(1.0, mix(_t6e, _soft6, shadowPcf.x), _inMap6)
         let perLightShadow6 = mix(vec4(1.0), vec4(_shadow6), step(6.5, shadowProjectionCount.x))
@@ -576,11 +577,11 @@ material Lighting {
         let _safeUv7 = vec2(
             max(shadowAtlasRects[7].x + _tx * 1.5, min(shadowAtlasRects[7].z - _tx * 1.5, _rectUv7.x)),
             max(shadowAtlasRects[7].y + _ty * 1.5, min(shadowAtlasRects[7].w - _ty * 1.5, _rectUv7.y)))
-        let _inMap7 = step(0.0001, _clip7.w)
+        let _inMap7 = step(0.0001, _clip7.w) * receiveShadow
                     * step(0.0, _altUv7.x) * step(_altUv7.x, 1.0)
                     * step(0.0, _altUv7.y) * step(_altUv7.y, 1.0)
                     * step(0.0, _ref7) * step(_ref7, 1.0)
-        let _bias7 = shadowBiases[7].x * step(0.0001, shadowBiases[7].x) + _globalBias * (1.0 - step(0.0001, shadowBiases[7].x))
+        let _bias7 = mix(_globalBias, shadowBiases[7].x, 1.0 - step(shadowBiases[7].x, 0.0))
         let _s7a = sample(shadowMap, _safeUv7 + vec2(-_tx, -_ty)).x
         let _s7b = sample(shadowMap, _safeUv7 + vec2(0.0, -_ty)).x
         let _s7c = sample(shadowMap, _safeUv7 + vec2(_tx, -_ty)).x
@@ -590,15 +591,15 @@ material Lighting {
         let _s7g = sample(shadowMap, _safeUv7 + vec2(-_tx, _ty)).x
         let _s7h = sample(shadowMap, _safeUv7 + vec2(0.0, _ty)).x
         let _s7i = sample(shadowMap, _safeUv7 + vec2(_tx, _ty)).x
-        let _t7a = max(1.0 - step(_s7a + _bias7, _ref7), step(0.999, _s7a))
-        let _t7b = max(1.0 - step(_s7b + _bias7, _ref7), step(0.999, _s7b))
-        let _t7c = max(1.0 - step(_s7c + _bias7, _ref7), step(0.999, _s7c))
-        let _t7d = max(1.0 - step(_s7d + _bias7, _ref7), step(0.999, _s7d))
-        let _t7e = max(1.0 - step(_s7e + _bias7, _ref7), step(0.999, _s7e))
-        let _t7f = max(1.0 - step(_s7f + _bias7, _ref7), step(0.999, _s7f))
-        let _t7g = max(1.0 - step(_s7g + _bias7, _ref7), step(0.999, _s7g))
-        let _t7h = max(1.0 - step(_s7h + _bias7, _ref7), step(0.999, _s7h))
-        let _t7i = max(1.0 - step(_s7i + _bias7, _ref7), step(0.999, _s7i))
+        let _t7a = max(1.0 - step(_s7a + _bias7, _ref7), step(1.0, _s7a))
+        let _t7b = max(1.0 - step(_s7b + _bias7, _ref7), step(1.0, _s7b))
+        let _t7c = max(1.0 - step(_s7c + _bias7, _ref7), step(1.0, _s7c))
+        let _t7d = max(1.0 - step(_s7d + _bias7, _ref7), step(1.0, _s7d))
+        let _t7e = max(1.0 - step(_s7e + _bias7, _ref7), step(1.0, _s7e))
+        let _t7f = max(1.0 - step(_s7f + _bias7, _ref7), step(1.0, _s7f))
+        let _t7g = max(1.0 - step(_s7g + _bias7, _ref7), step(1.0, _s7g))
+        let _t7h = max(1.0 - step(_s7h + _bias7, _ref7), step(1.0, _s7h))
+        let _t7i = max(1.0 - step(_s7i + _bias7, _ref7), step(1.0, _s7i))
         let _soft7 = (_t7a + _t7b + _t7c + _t7d + _t7e + _t7f + _t7g + _t7h + _t7i) * (1.0 / 9.0)
         let _shadow7 = mix(1.0, mix(_t7e, _soft7, shadowPcf.x), _inMap7)
         let perLightShadow7 = mix(vec4(1.0), vec4(_shadow7), step(7.5, shadowProjectionCount.x))
@@ -1129,7 +1130,7 @@ void LightingPass::destroyResources(BGFXAdapter& adapter)
     _buildStamp = "";
     _program.reset();
     _programReady = false;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
     _programVariantKey.clear();
     _producedThisFrame = false;
     // �P5.5 D (2026-07-23) ??cube binding IDs reset on destroy so
@@ -1230,7 +1231,7 @@ void LightingPass::ensureProgram(ayt::shader::ShaderResourcePool& pool,
     if (_programVariantKey != requestedKey) {
         _program.reset();
         _programReady = false;
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         // �P5.5 D (2026-07-23) ??cube binding IDs reset on cache-
         // key bump (v21 ??v22). Mirror shadowMap / gbufferSky
         // binding reset pattern at the top of ensureProgram.
@@ -1247,16 +1248,15 @@ void LightingPass::ensureProgram(ayt::shader::ShaderResourcePool& pool,
         _programVariantKey = requestedKey;
     }
 
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
 
     const std::string variantSource =
         buildLightingVariantSource(shadowCount, pcfEnabled);
-    ayt::shader::ShaderResource acquired =
-        pool.acquire(variantSource, _programVariantKey);
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(variantSource, _programVariantKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[LightingPass] acquire failed; LightingPass will "
                      "run as no-op (no GPU draw). Errors:\n");
@@ -1270,7 +1270,7 @@ void LightingPass::ensureProgram(ayt::shader::ShaderResourcePool& pool,
                  "[LightingPass] program ready via Phoskia (cacheKey=%s)\n",
                   _programVariantKey.c_str());
 
-    _program = acquired;
+    _program = std::move(acquired);
     _programReady = true;
 
     // �P5.5 D (2026-07-23) ??lazy-resolve IBL MVP binding IDs.

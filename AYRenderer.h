@@ -181,6 +181,7 @@ public:
     bool setMorphWeight(MeshHandle mesh, const std::string& targetName, float weight);
     float morphWeight(MeshHandle mesh, uint32_t targetIndex) const noexcept;
     MeshHandle createUnitCube();
+    /// Unit cube with UVs and a face-local normal/tangent basis for lit materials.
     MeshHandle createTexturedUnitCube();
     // CM-1 (2026-08-11) — unit quad in the XY plane (z=0), UV (0,0)..(1,1),
     // 2 triangles / 6 indices. Mirrors createUnitCube laziness: returns
@@ -287,6 +288,9 @@ public:
     void setMaterialVec3(MaterialHandle material, const char* uniformName,
                          float x, float y, float z);
 
+    /// Store a named matrix independently from other material parameters.
+    /// Forward/transparent draws upload column-major GPU data; successful
+    /// shader replacement resolves the retained name against the new version.
     void setMaterialMatrix4(MaterialHandle material, const char* uniformName,
                             const ayt::math::Float4x4& matrix);
 

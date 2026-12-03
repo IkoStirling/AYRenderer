@@ -103,14 +103,14 @@ material TemporalAA {
         let surfaceUv = uv
         let surfaceMotion = centerMotion
         let selectedDepth = 2.0
-        let selectedMotionValid = step(0.5, centerMotionCode)
+        let selectedMotionValid = step(0.5, centerMotionCode) * (1.0 - step(1.999, centerMotionCode))
         if (selectedMotionValid > 0.5) {
             selectedDepth = sample(sceneDepth, uv).x
         }
         let candidateMotion0 = sample(motionVectors, uv0)
         let candidateCode0 = candidateMotion0.w - step(1.999, candidateMotion0.w) * 2.0
         let candidateDepth0 = sample(sceneDepth, uv0).x
-        if (candidateCode0 > 0.5 && candidateDepth0 < selectedDepth) {
+        if (candidateCode0 > 0.5 && candidateCode0 < 1.999 && candidateDepth0 < selectedDepth) {
             selectedDepth = candidateDepth0
             surfaceUv = uv0
             surfaceMotion = candidateMotion0
@@ -119,7 +119,7 @@ material TemporalAA {
         let candidateMotion1 = sample(motionVectors, uv1)
         let candidateCode1 = candidateMotion1.w - step(1.999, candidateMotion1.w) * 2.0
         let candidateDepth1 = sample(sceneDepth, uv1).x
-        if (candidateCode1 > 0.5 && candidateDepth1 < selectedDepth) {
+        if (candidateCode1 > 0.5 && candidateCode1 < 1.999 && candidateDepth1 < selectedDepth) {
             selectedDepth = candidateDepth1
             surfaceUv = uv1
             surfaceMotion = candidateMotion1
@@ -128,7 +128,7 @@ material TemporalAA {
         let candidateMotion2 = sample(motionVectors, uv2)
         let candidateCode2 = candidateMotion2.w - step(1.999, candidateMotion2.w) * 2.0
         let candidateDepth2 = sample(sceneDepth, uv2).x
-        if (candidateCode2 > 0.5 && candidateDepth2 < selectedDepth) {
+        if (candidateCode2 > 0.5 && candidateCode2 < 1.999 && candidateDepth2 < selectedDepth) {
             selectedDepth = candidateDepth2
             surfaceUv = uv2
             surfaceMotion = candidateMotion2
@@ -137,7 +137,7 @@ material TemporalAA {
         let candidateMotion3 = sample(motionVectors, uv3)
         let candidateCode3 = candidateMotion3.w - step(1.999, candidateMotion3.w) * 2.0
         let candidateDepth3 = sample(sceneDepth, uv3).x
-        if (candidateCode3 > 0.5 && candidateDepth3 < selectedDepth) {
+        if (candidateCode3 > 0.5 && candidateCode3 < 1.999 && candidateDepth3 < selectedDepth) {
             selectedDepth = candidateDepth3
             surfaceUv = uv3
             surfaceMotion = candidateMotion3
@@ -146,7 +146,7 @@ material TemporalAA {
         let candidateMotion5 = sample(motionVectors, uv5)
         let candidateCode5 = candidateMotion5.w - step(1.999, candidateMotion5.w) * 2.0
         let candidateDepth5 = sample(sceneDepth, uv5).x
-        if (candidateCode5 > 0.5 && candidateDepth5 < selectedDepth) {
+        if (candidateCode5 > 0.5 && candidateCode5 < 1.999 && candidateDepth5 < selectedDepth) {
             selectedDepth = candidateDepth5
             surfaceUv = uv5
             surfaceMotion = candidateMotion5
@@ -155,7 +155,7 @@ material TemporalAA {
         let candidateMotion6 = sample(motionVectors, uv6)
         let candidateCode6 = candidateMotion6.w - step(1.999, candidateMotion6.w) * 2.0
         let candidateDepth6 = sample(sceneDepth, uv6).x
-        if (candidateCode6 > 0.5 && candidateDepth6 < selectedDepth) {
+        if (candidateCode6 > 0.5 && candidateCode6 < 1.999 && candidateDepth6 < selectedDepth) {
             selectedDepth = candidateDepth6
             surfaceUv = uv6
             surfaceMotion = candidateMotion6
@@ -164,7 +164,7 @@ material TemporalAA {
         let candidateMotion7 = sample(motionVectors, uv7)
         let candidateCode7 = candidateMotion7.w - step(1.999, candidateMotion7.w) * 2.0
         let candidateDepth7 = sample(sceneDepth, uv7).x
-        if (candidateCode7 > 0.5 && candidateDepth7 < selectedDepth) {
+        if (candidateCode7 > 0.5 && candidateCode7 < 1.999 && candidateDepth7 < selectedDepth) {
             selectedDepth = candidateDepth7
             surfaceUv = uv7
             surfaceMotion = candidateMotion7
@@ -173,7 +173,7 @@ material TemporalAA {
         let candidateMotion8 = sample(motionVectors, uv8)
         let candidateCode8 = candidateMotion8.w - step(1.999, candidateMotion8.w) * 2.0
         let candidateDepth8 = sample(sceneDepth, uv8).x
-        if (candidateCode8 > 0.5 && candidateDepth8 < selectedDepth) {
+        if (candidateCode8 > 0.5 && candidateCode8 < 1.999 && candidateDepth8 < selectedDepth) {
             selectedDepth = candidateDepth8
             surfaceUv = uv8
             surfaceMotion = candidateMotion8
@@ -183,8 +183,8 @@ material TemporalAA {
         let reactive = centerReactive
         let validHistory = taaParams.w > 0.5
         let previousUv = outputUv
-        // History alpha is private to TAA. Geometry stores its projected
-        // depth; background stores -1. This rejects stale history at
+        // Private history depth is 1-NDC for perspective, NDC for ortho;
+        // background stores -1. This rejects stale history at
         // disocclusions and prevents sky/geometry samples crossing edges.
         let currentHistoryDepth = -1.0
         let expectedPreviousDepth = -1.0
@@ -199,9 +199,14 @@ material TemporalAA {
             let world = sample(worldPosition, surfaceUv).xyz
             let currentClip = currentViewProjection * vec4(world, 1.0)
             validHistory = validHistory && currentClip.w > 0.00001
-            // Use raster depth, not depth reconstructed from quantized
-            // RGBA16F world position (especially sensitive near the camera).
-            currentHistoryDepth = selectedDepth
+            // Use raster depth rather than depth reconstructed from stored
+            // world position (especially sensitive near the camera).
+            // No usable velocity leaves selectedDepth=2. Keep this invalid
+            // geometry marker distinct from sky=-1 when complementing depth.
+            currentHistoryDepth = 2.0
+            if (selectedDepth >= 0.0 && selectedDepth <= 1.0) {
+                currentHistoryDepth = mix(selectedDepth, 1.0 - selectedDepth, taaDepthParams.z)
+            }
             // Missing velocity is not zero velocity. In particular 2D and
             // failed/new draws must never consume an unrelated surface's history.
             validHistory = validHistory && taaJitter.w > 0.5
@@ -211,18 +216,22 @@ material TemporalAA {
                 let motionCode = motion.w - motionReactive * 2.0
                 validHistory = validHistory && selectedMotionValid > 0.5
                 validHistory = validHistory && motionCode > 0.5
-                // Extreme projected gradients are not a license to accept
-                // the full depth range: fail closed at a near-plane crossing.
-                validHistory = validHistory && motionCode < 1.05
+                // The producer rejects opaque NDC slopes >=0.05 before
+                // encoding. All valid compact footprint codes remain <1.999.
+                validHistory = validHistory && motionCode < 1.999
                 previousUv = outputUv - motion.xy
                 expectedPreviousDepth = motion.z
                 validHistory = validHistory && !(expectedPreviousDepth < 0.0 || expectedPreviousDepth > 1.0)
-                // Nearest-surface dilation can pick neighboring points of
-                // the SAME sloped primitive on successive jitter phases.
-                // w stores valid + that primitive's previous-depth footprint.
-                // Flat surfaces keep the original tolerance; never estimate
-                // slope across a foreground/background depth-texture edge.
-                historyDepthTolerance = taaDepthParams.x + max(motionCode - 1.0, 0.0) * 2.0
+                // Upper-bound compact-code rounding, including a +2 reactive
+                // source selected by dilation (binary16 W ULP doubles there).
+                // sqrt companding keeps a flat code's uncertainty quadratic.
+                let footprintCodeUpper = min(max(motionCode - 1.0, 0.0) + 0.00390625, 0.999)
+                let relativeSlopeRoot = footprintCodeUpper / (1.0 - footprintCodeUpper)
+                // Add one binary16 subnormal ULP as well as relative error;
+                // complemented far depth commonly lies below 2^-14.
+                let depthScaleUpper = max(abs(expectedPreviousDepth) * 1.001953125 + 0.000000059604644775, taaDepthParams.x)
+                let previousFootprintUpper = min(relativeSlopeRoot * relativeSlopeRoot * depthScaleUpper, 0.05)
+                historyDepthTolerance = taaDepthParams.x + previousFootprintUpper * 2.0
             }
         } else {
             validHistory = validHistory && taaJitter.z > 0.5
@@ -247,10 +256,14 @@ material TemporalAA {
         let w2 = (1.0 - historyFraction.x) * historyFraction.y
         let w3 = historyFraction.x * historyFraction.y
         if (reactive < 0.5 && coverage > 0.5) {
-            if (h0.w < 0.0 || abs(h0.w - expectedPreviousDepth) > historyDepthTolerance) { w0 = 0.0 }
-            if (h1.w < 0.0 || abs(h1.w - expectedPreviousDepth) > historyDepthTolerance) { w1 = 0.0 }
-            if (h2.w < 0.0 || abs(h2.w - expectedPreviousDepth) > historyDepthTolerance) { w2 = 0.0 }
-            if (h3.w < 0.0 || abs(h3.w - expectedPreviousDepth) > historyDepthTolerance) { w3 = 0.0 }
+            let tolerance0 = historyDepthTolerance + taaDepthParams.w * max(abs(h0.w), abs(expectedPreviousDepth))
+            if (h0.w < 0.0 || h0.w > 1.0 || abs(h0.w - expectedPreviousDepth) > tolerance0) { w0 = 0.0 }
+            let tolerance1 = historyDepthTolerance + taaDepthParams.w * max(abs(h1.w), abs(expectedPreviousDepth))
+            if (h1.w < 0.0 || h1.w > 1.0 || abs(h1.w - expectedPreviousDepth) > tolerance1) { w1 = 0.0 }
+            let tolerance2 = historyDepthTolerance + taaDepthParams.w * max(abs(h2.w), abs(expectedPreviousDepth))
+            if (h2.w < 0.0 || h2.w > 1.0 || abs(h2.w - expectedPreviousDepth) > tolerance2) { w2 = 0.0 }
+            let tolerance3 = historyDepthTolerance + taaDepthParams.w * max(abs(h3.w), abs(expectedPreviousDepth))
+            if (h3.w < 0.0 || h3.w > 1.0 || abs(h3.w - expectedPreviousDepth) > tolerance3) { w3 = 0.0 }
         } else if (reactive < 0.5) {
             if (h0.w >= 0.0) { w0 = 0.0 }
             if (h1.w >= 0.0) { w1 = 0.0 }
@@ -341,7 +354,7 @@ material TemporalAA {
 )";
 
 constexpr const char* kTaaCacheKey =
-    "taa_phoskia_velocity_dilation_reactive_v11";
+    "taa_phoskia_rgba16f_complement_footprint_v12";
 
 float halton(uint32_t index, uint32_t base) noexcept
 {
@@ -445,6 +458,12 @@ bool TAAPass::detectCameraCut(
 {
     if (!_hasPreviousCamera) {
         return false;
+    }
+    const auto perspectiveKind = [](const ayt::math::Float4x4& p) {
+        return std::abs(p(3, 3)) < 1.0e-5f && std::abs(p(3, 2)) > 1.0e-5f;
+    };
+    if (perspectiveKind(_previousBaseProjection) != perspectiveKind(projection)) {
+        return true;
     }
     constexpr float kProjectionCutThreshold = 0.05f;
     constexpr float kRotationCutThreshold = 0.35f;
@@ -643,8 +662,11 @@ uint32_t TAAPass::execute(PassExecContext& ctx)
         motionAvailable ? 1.0f : 0.0f,
     };
     _program.setUniform(_uTaaJitter, jitter, sizeof(jitter));
+    const bool perspectiveDepth = std::abs(_currentBaseProjection(3, 3)) < 1.0e-5f
+        && std::abs(_currentBaseProjection(3, 2)) > 1.0e-5f;
     const float depthParams[4] = {
-        kHistoryDepthTolerance, 0.0f, 0.0f, 0.0f,
+        kHistoryDepthTolerance, 0.0f, perspectiveDepth ? 1.0f : 0.0f,
+        kHistoryDepthRelativeTolerance,
     };
     _program.setUniform(_uTaaDepthParams,
                         depthParams, sizeof(depthParams));
@@ -677,7 +699,7 @@ uint32_t TAAPass::execute(PassExecContext& ctx)
         _program.setUniform(_uTaaJitter, jitter, sizeof(jitter));
         _program.setUniform(_uCurrentViewProjection, currentVp, sizeof(currentVp));
         const float diagnosticParams[4] = {
-            kHistoryDepthTolerance, static_cast<float>(_debugView), 0.0f, 0.0f};
+            depthParams[0], static_cast<float>(_debugView), depthParams[2], depthParams[3]};
         _program.setUniform(_uTaaDepthParams, diagnosticParams, sizeof(diagnosticParams));
         adapter.setStateDepthTestAlways();
         draw.viewId = kDebugViewId;
@@ -761,8 +783,7 @@ void TAAPass::ensureProgram(ayt::shader::ShaderResourcePool& pool)
         --_programRetryFrames;
         return;
     }
-    ayt::shader::ShaderResource program =
-        pool.acquire(kTaaPhoskiaSource, kTaaCacheKey);
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquire(kTaaPhoskiaSource, kTaaCacheKey); }));
     auto texture = [&program](const char* name) {
         return program.isValid() ? program.getTextureBinding(name)
                                  : ayt::shader::InvalidBinding;

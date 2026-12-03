@@ -124,9 +124,9 @@ namespace {
 // the builtin names.
 // Live pins (GBufferPass.h externs) — never self-compare a local mirror.
 inline constexpr const char* kExpectedGBufferCacheKey =
-    "gbuffer_fill_v17_surface_controls";
+    "gbuffer_fill_v18_receive_shadow";
 inline constexpr const char* kExpectedGBufferBuildStamp =
-    "material-contract-v3-model-coverage-split";
+    "material-contract-v4-world32-hdr-emissive";
 
 // Expected substrings — deferred-shadow contract writes worldPos to
 // RT2 world-position output. Motion NDC encoding remains deferred.
@@ -411,9 +411,9 @@ TEST_CASE(b4c_shader_resource_program_uniform_path) {
     (void)adapter;
 }
 
-TEST_CASE(b4c_gbuffer_build_stamp_worldpos_rgba16f) {
+TEST_CASE(b4c_gbuffer_build_stamp_worldpos_rgba32f_hdr_emissive) {
     // Deferred-shadow cut bumps the stamp so createGbufferFrameBuffer
-    // rebuilds with RT2 = RGBA16F (was RGBA8 motion).
+    // rebuilds RT2 = RGBA32F and RT3 = RGBA16F for world precision and HDR emissive.
     CHECK(std::string(kGBufferBuildStampCStr)
           == std::string(kExpectedGBufferBuildStamp));
     CHECK(std::string(kGBufferCacheKeyCStr)

@@ -31,6 +31,7 @@
 //             canonical sentinel).
 
 #include "AYTest.h"
+#include "ShaderIdentityExpectations.h"
 
 #include "AYRenderer/ShadowConfig.h"
 #include "AYRenderer/ShadowDepthCodec.h"
@@ -321,13 +322,10 @@ TEST_CASE(probe_log_limit_is_five) {
     CHECK(ayt::render::ShadowDiagnostics::kProbeLogLimit == 5u);
 }
 
-TEST_CASE(pipeline_build_stamp_v15) {
-    // L5 fix: bumped v14 → v15 to invalidate the FBO cache. Pin
-    // the new stamp so a future refactor that drops the bump
-    // (re-using a stale build stamp across incompatible
-    // ShadowMapResources changes) is caught at test time.
+TEST_CASE(pipeline_build_stamp_tracks_shadow_attachment_format) {
+    // The R32F attachment invalidates previous shadow framebuffer identities.
     CHECK(std::string_view(kShadowPipelineBuildStamp)
-          == "v15-shadow-diag-bump");
+          == renderer_test::kShadowPipelineStamp);
 }
 
 TEST_CASE(caster_cache_key_v7) {

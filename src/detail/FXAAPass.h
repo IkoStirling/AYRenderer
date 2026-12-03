@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/PassExecContext.h"
 #include "detail/RenderPass.h"
@@ -46,7 +48,7 @@ private:
     void ensureProgram(shader::ShaderResourcePool& pool);
 
     FullscreenPassGeometry _geometry;
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     ayt::shader::BindingId _tInputColor = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _uInverseViewport = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _uFxaaQuality = ayt::shader::InvalidBinding;

@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // Half-resolution HDR bright extraction. The pass reads the current scene
 // color selected by PostProcessPass, performs a five-sample Karis-weighted
 // downsample, then applies a scene-linear threshold with a configurable soft
@@ -77,7 +80,7 @@ private:
 
     // Acquired lazily. Failure leaves the current-frame production latch
     // false, which makes Blur and Final compositing fail closed.
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
 
     // Cached binding IDs. Resolved on first acquire; InvalidBinding
     // means "not yet resolved / acquire failed".
@@ -88,7 +91,7 @@ private:
     // Latch so a failed acquire does not re-run shaderc every frame
     // (was the main stutter source in PostProcessPass when
     // Phoskia→HLSL rejected).
-    bool                        _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
     bool                        _producedThisFrame = false;
 
     // R5+ helpers — no-ops on the Noop backend (BGFXAdapter gates

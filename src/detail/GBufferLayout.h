@@ -3,6 +3,8 @@
 #include "AYRenderer/RenderTypes.h"
 
 #include <algorithm>
+#include <array>
+#include <bgfx/bgfx.h>
 #include <cmath>
 #include <cstdint>
 
@@ -10,8 +12,8 @@ namespace ayt::render::detail
 {
 
 // Single source of truth for the deferred attachment and packed-channel ABI.
-// Changing an attachment index or format requires matching shader cache/build
-// stamp bumps and consumer updates.
+// Index/channel changes require matching shader updates; storage-format
+// changes require target build-stamp and allocation/consumer contract updates.
 struct GBufferLayout final {
     static constexpr uint8_t kAlbedoMetallicAttachment     = 0;
     static constexpr uint8_t kNormalRoughnessAttachment    = 1;
@@ -20,9 +22,15 @@ struct GBufferLayout final {
     static constexpr uint8_t kColorAttachmentCount         = 4;
     static constexpr uint8_t kDepthAttachment              = 4;
 
-    // RT2 is RGBA16F, so AO can stay continuous while model IDs occupy disjoint
-    // two-unit intervals: packed = model*2 + AO. This adds model data without
-    // increasing MRT bandwidth or sharing the independent RT3.a coverage bit.
+    // Absolute float32 world positions preserve nearby points at large origins.
+    // HDR emissive uses float16; coverage remains independent in RT3 alpha.
+    // The geometry producer and both Decal replacement sets share this table.
+    static constexpr std::array<bgfx::TextureFormat::Enum, kColorAttachmentCount>
+        kColorFormats = {bgfx::TextureFormat::RGBA8, bgfx::TextureFormat::RGBA8,
+                         bgfx::TextureFormat::RGBA32F, bgfx::TextureFormat::RGBA16F};
+
+    // AO stays continuous while model IDs occupy disjoint two-unit intervals:
+    // packed = model*2 + AO, independent of RT3.a geometry coverage.
     static constexpr float kMaterialModelStride = 2.0f;
 
     static float packAoAndMaterialModel(float ao,

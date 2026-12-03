@@ -589,6 +589,7 @@ void Renderer::Impl::applyPipelineDesc(const RenderPipelineDesc& desc)
     detail::destroyPipelineGpuResources(pipeline, adapter);
 
     pipeline.clear();
+    shaderPool.collectReleasedPrograms();
     presentationStageFrames.clear();
     // E5 (§5.4, 2026-07-22): default pipeline now mounts EVERY slot
     // at its RenderPass base default (_enabled == true), Shadow
@@ -833,6 +834,7 @@ void Renderer::beginFrame(const ClearDesc& clear)
     if (!_impl || !_impl->adapter.isInitialized()) {
         return;
     }
+    _impl->shaderPool.collectReleasedPrograms();
     _impl->sceneClear = clear;
     auto finiteChannel = [](float value) {
         return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
@@ -858,6 +860,7 @@ void Renderer::beginCompositeFrame(const ClearDesc& clear, uint16_t fbWidth, uin
     if (!_impl || !_impl->adapter.isInitialized()) {
         return;
     }
+    _impl->shaderPool.collectReleasedPrograms();
     _impl->sceneClear = clear;
     auto finiteChannel = [](float value) {
         return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
@@ -2111,6 +2114,7 @@ void Renderer::endFrame()
                                    _impl->pipeline.lastPassStats(),
                                    _impl->viewportX, _impl->viewportY,
                                    _impl->viewportW, _impl->viewportH);
+    _impl->shaderPool.collectReleasedPrograms();
     _impl->adapter.endFrame();
     if(_impl->gpuPoints)_impl->gpuPoints->poll();
     _impl->advanceCameraReadbacks();

@@ -16,6 +16,7 @@
 #include "detail/BGFXAdapter.h"
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/GpuResources.h"
+#include "detail/GBufferLayout.h"
 #include "AYRenderer/SsrShaderSources.h"
 #include "AYRenderer/PbrShaderSources.h"
 #include "AYRenderer/VolumetricShaderSources.h"
@@ -59,6 +60,7 @@
 #include <chrono>
 #include <functional>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -86,6 +88,12 @@ struct PhoskiaGpuFixture {
     bgfx::TextureHandle readback = BGFX_INVALID_HANDLE;
     bgfx::FrameBufferHandle target = BGFX_INVALID_HANDLE;
     static constexpr uint16_t size = 4;
+    // A timeout may return while bgfx still owns the destination pointer.
+    // This storage survives until adapter.shutdown() in the destructor body.
+    std::array<Pixel, size * size> readbackPixels{};
+    bool readbackFailed = false;
+    std::array<std::vector<uint8_t>,4> gbufferReadbackStorage;
+    bool gbufferReadbackFailed = false;
     // Fixture copies follow every main producer in the complete View remap.
     // View55 is a point-compute reservation ordered before post-processing.
     static constexpr bgfx::ViewId readbackView = 255;
@@ -146,12 +154,16 @@ struct PhoskiaGpuFixture {
     }
 
     std::vector<Pixel> readImage(bgfx::TextureHandle image,uint8_t blitView=2) {
+        if(readbackFailed)throw std::runtime_error("GPU readback storage still pending after timeout");
         bgfx::blit(blitView,readback,0,0,image);
-        std::vector<Pixel> pixels(size*size);
-        const auto ready=bgfx::readTexture(readback,pixels.data());
+        const auto ready=bgfx::readTexture(readback,readbackPixels.data());
         for(int frame=0;frame<120 && adapter.gpuFrameCounter()<ready;++frame) adapter.endFrame();
         CHECK(adapter.gpuFrameCounter()>=ready);
-        return pixels;
+        if(adapter.gpuFrameCounter()<ready){
+            readbackFailed=true;
+            throw std::runtime_error("GPU readback did not complete within 120 frames");
+        }
+        return {readbackPixels.begin(),readbackPixels.end()};
     }
 
     std::vector<Pixel> render(const std::string& declarations, const std::string& body,
@@ -179,12 +191,7 @@ struct PhoskiaGpuFixture {
         if (bind) bind(program);
         adapter.setStateDepthTestAlways();
         program.submit({viewId, 0});
-        bgfx::blit(viewId+1, readback, 0, 0, targetTexture);
-        std::vector<Pixel> pixels(size * size);
-        const auto ready = bgfx::readTexture(readback, pixels.data());
-        for (int frame = 0; frame < 120 && adapter.gpuFrameCounter() < ready; ++frame) adapter.endFrame();
-        CHECK(adapter.gpuFrameCounter() >= ready);
-        return pixels;
+        return readImage(targetTexture,viewId+1);
     }
 };
 
@@ -203,7 +210,7 @@ void checkPixels(const std::vector<Pixel>& pixels, Pixel expected) {
 
 TEST_SUITE(AYRenderer_PhoskiaGpu)
 // design reference: design.md, UI program ownership and failed initialization.
-TEST_CASE(ui_context_missing_sdf_package_cleans_white_texture_and_preserves_existing_flat_borrower)
+TEST_CASE(ui_context_missing_sdf_package_cleans_white_texture_and_preserves_held_flat_program)
 {
 #ifdef _WIN32
     const auto* backend=std::getenv("AY_TAA_GPU_TEST");
@@ -227,6 +234,8 @@ TEST_CASE(ui_context_missing_sdf_package_cleans_white_texture_and_preserves_exis
     f.pool.setRuntimeCompilationEnabled(false);
     auto flat=f.pool.acquireFromBgfxSc(jobs[0].vertexSc,jobs[0].fragmentSc,jobs[0].varyingSc);
     CHECK(flat.isValid());if(!flat.isValid())return;
+    auto flatOwner=f.pool.retainProgram(flat);
+    CHECK(flatOwner.isValid());if(!flatOwner.isValid())return;
     settle();const auto flatPrograms=bgfx::getStats()->numPrograms;
     const auto flatUniforms=bgfx::getStats()->numUniforms;
     CHECK(flatPrograms==initialPrograms+1);
@@ -257,7 +266,11 @@ TEST_CASE(ui_context_missing_sdf_package_cleans_white_texture_and_preserves_exis
     CHECK(bgfx::getStats()->numPrograms==initialPrograms+2);
     partial.shutdown(f.pool,f.adapter);partial.shutdown(f.pool,f.adapter);settle();
     CHECK(bgfx::getStats()->numTextures==initialTextures);CHECK(flat.isValid());
-    CHECK(bgfx::getStats()->numPrograms==initialPrograms+2);
+    // SDF has no surviving consumer. The independently held flat program does.
+    CHECK(bgfx::getStats()->numPrograms==initialPrograms+1);
+    flatOwner.reset();f.pool.collectReleasedPrograms();settle();
+    CHECK(!flat.isValid());
+    CHECK(bgfx::getStats()->numPrograms==initialPrograms);
     f.pool.shutdown();settle();CHECK(!flat.isValid());
     CHECK(bgfx::getStats()->numTextures==initialTextures);
     CHECK(bgfx::getStats()->numPrograms==initialPrograms);
@@ -319,9 +332,10 @@ TEST_CASE(renderer_pipeline_cleanup_and_reinitialize_reclaim_objects_while_devic
     renderer.configurePipeline(ayt::render::RenderPipelineDesc::makeDefault());settle();
     const auto cleared=counts();
     CHECK(cleared[1]==assetsOnly[1]);CHECK(cleared[2]==assetsOnly[2]);
-    // Pass tokens are borrowed: replacement clears geometry while the same
-    // shader pool continues to own its program cache and RRM material.
-    CHECK(cleared[4]==rendered[4]);
+    // Passes return their explicit owners. RRM/UI assets remain held while
+    // programs used only by the discarded pipeline retire on the live device.
+    CHECK(cleared[4]==assetsOnly[4]);
+    CHECK(cleared[4]<rendered[4]);
     prepare();render(scene); // Leave real GPU state in the retained pass objects.
     renderer.shutdown();settle();CHECK(keeper.adapter.isInitialized());
     const auto firstShutdown=counts();
@@ -1754,19 +1768,21 @@ TEST_CASE(deferred_decal_culling_fixed_scene_image_and_timing_baseline) {
     constexpr size_t pixels = size_t(width) * height;
     std::array<bgfx::TextureHandle, 4> colors, staging;
     for (size_t channel = 0; channel < 4; ++channel) {
-        const bool world = channel == 2;
-        const auto format = world ? bgfx::TextureFormat::RGBA16F : bgfx::TextureFormat::RGBA8;
-        std::vector<uint8_t> data(pixels * (world ? 8 : 4));
+        const auto format = GBufferLayout::kColorFormats[channel];
+        const size_t pixelBytes = channel == 2 ? 16 : channel == 3 ? 8 : 4;
+        std::vector<uint8_t> data(pixels * pixelBytes);
         for (size_t i = 0; i < pixels; ++i) {
-            if (world) {
-                const std::array<uint16_t,4> value{0,0,0x3800,0x3400}; // (0,0,.5,.25), exact binary16.
-                std::memcpy(data.data()+i*8,value.data(),8);
+            if (channel == 2) {
+                const std::array<float,4> value{0,0,.5f,.25f}; // Exact binary32 world/AO input.
+                std::memcpy(data.data()+i*pixelBytes,value.data(),pixelBytes);
+            } else if (channel == 3) {
+                const std::array<uint16_t,4> value{0x2e87,0x3266,0x34d5,0x3c00}; // Nearest binary16 to (26,51,77,255)/255.
+                std::memcpy(data.data()+i*pixelBytes,value.data(),pixelBytes);
             } else {
                 const std::array<uint8_t,4> value = channel == 0
                     ? std::array<uint8_t,4>{uint8_t(i%251),uint8_t((i/width)%241),uint8_t((i*7)%253),77}
-                    : channel == 1 ? std::array<uint8_t,4>{128,128,255,204}
-                    : std::array<uint8_t,4>{26,51,77,255};
-                std::memcpy(data.data()+i*4,value.data(),4);
+                    : std::array<uint8_t,4>{128,128,255,204};
+                std::memcpy(data.data()+i*pixelBytes,value.data(),pixelBytes);
             }
         }
         colors[channel] = bgfx::createTexture2D(width,height,false,1,format,
@@ -1799,20 +1815,25 @@ TEST_CASE(deferred_decal_culling_fixed_scene_image_and_timing_baseline) {
         return values[size_t(std::ceil(fraction*values.size()))-1];
     };
     using Image = std::array<std::vector<uint8_t>,4>;
-    auto readImages = [&]() {
-        BlackboardGBufferView result; CHECK(bb.resolveGBuffer(result));
+    auto readImages = [&]() -> Image {
+        if (f.gbufferReadbackFailed) return {};
+        BlackboardGBufferView result;
+        const bool resolved = bb.resolveGBuffer(result); CHECK(resolved);
+        if (!resolved) return {};
         const std::array<bgfx::TextureHandle,4> outputs{
             result.albedo,result.normal,result.worldPosition,result.material};
-        Image image;
+        auto& image = f.gbufferReadbackStorage;
         uint32_t ready = 0;
         for (size_t i = 0; i < outputs.size(); ++i) {
-            image[i].resize(pixels*(i==2?8:4));
+            image[i].resize(pixels*(i==2?16:i==3?8:4));
             bgfx::blit(uint16_t(120+i),staging[i],0,0,outputs[i]);
             ready = std::max(ready,bgfx::readTexture(staging[i],image[i].data()));
         }
         for (int i = 0; i < 120 && f.adapter.gpuFrameCounter() < ready; ++i) f.adapter.endFrame();
-        CHECK(f.adapter.gpuFrameCounter() >= ready);
-        return image;
+        const bool completed = f.adapter.gpuFrameCounter() >= ready;
+        CHECK(completed);
+        if (!completed) { f.gbufferReadbackFailed = true; return {}; }
+        return image; // Copy only after all four GPU writes completed.
     };
     const char* scenarios[] = {"none","all-visible","mixed","all-offscreen"};
     for (int scenario = 0; scenario < 4; ++scenario) {
@@ -1884,6 +1905,7 @@ TEST_CASE(deferred_decal_culling_fixed_scene_image_and_timing_baseline) {
                 << ",\"gpuTimingSamples\":" << gpuMs.size() << ",\"gpuViewsMedianMs\":" << percentile(gpuMs,.5)
                 << ",\"gpuViewsP95Ms\":" << percentile(gpuMs,.95) << "}\n";
             const auto image = readImages();
+            if (image[0].empty()) return;
             if (!culling) { baseline = image; continue; }
             for (size_t channel = 0; channel < image.size(); ++channel) {
                 CHECK(image[channel].size() == baseline[channel].size());
@@ -2294,6 +2316,23 @@ TEST_CASE(point_contact_occlusion_rejects_visible_blockers_but_keeps_background_
         f.textures.push_back(texture);return texture;
     };
     const auto flat=grid(false,false),blocked=grid(true,false),sky=grid(false,true);
+    const auto shadowMask=[&](bool disableBlockerReceiving) {
+        std::array<Pixel,16> pixels;
+        for(int y=0;y<4;++y)for(int x=0;x<4;++x) {
+            const bool isBlocker=x>=2;
+            pixels[y*4+x]={0,0,0,isBlocker==disableBlockerReceiving?.75f:1.f};
+        }
+        const auto texture=bgfx::createTexture2D(4,4,false,1,bgfx::TextureFormat::RGBA32F,
+            BGFX_SAMPLER_POINT|BGFX_SAMPLER_U_CLAMP|BGFX_SAMPLER_V_CLAMP,
+            bgfx::copy(pixels.data(),sizeof(pixels)));
+        f.textures.push_back(texture);
+        return texture;
+    };
+    // Change each side independently: removing receiving from the receiver
+    // must leave its blocker valid for the trace.
+    const auto receiverOff=shadowMask(false),blockerOff=shadowMask(true);
+    CHECK(bgfx::isValid(receiverOff)&&bgfx::isValid(blockerOff));
+    if(!bgfx::isValid(receiverOff)||!bgfx::isValid(blockerOff))return;
     RenderResourceBlackboard blackboard;ayt::render::PerformanceLight light;light.light=ayt::render::Light::point({4,0,-1},10,100,{1,1,1});light.volumetric=0;
     light.pointContactDistance=2;light.pointContactThickness=.4f;light.pointContactBias=.01f;
     ayt::render::PerformanceLighting packet;ayt::render::RenderScene scene;
@@ -2313,10 +2352,21 @@ TEST_CASE(point_contact_occlusion_rejects_visible_blockers_but_keeps_background_
     };
     const auto unblocked=render(flat,coverage,1,2),occluded=render(blocked,coverage,1,2);
     const auto disabled=render(blocked,coverage,1,0),half=render(blocked,coverage,.5f,2),uncovered=render(blocked,sky,1,2);
+    const auto receiverDisabled=render(blocked,receiverOff,1,2);
+    const auto blockerReceivingDisabled=render(blocked,blockerOff,1,2);
+    CHECK(receiverDisabled.size()==16);CHECK(blockerReceivingDisabled.size()==16);
+    if(receiverDisabled.size()!=16||blockerReceivingDisabled.size()!=16)return;
     CHECK(unblocked.size()==16);CHECK(occluded.size()==16);CHECK(disabled.size()==16);CHECK(half.size()==16);CHECK(uncovered.size()==16);
     for(int y=0;y<4;++y){const auto i=y*4+1;CHECK(unblocked[i][0]>.01f);CHECK(occluded[i][0]<unblocked[i][0]*.01f);
         CHECK(std::abs(disabled[i][0]-unblocked[i][0])<.0001f);CHECK(std::abs(half[i][0]-unblocked[i][0]*.5f)<.0001f);
         CHECK(std::abs(uncovered[i][0]-unblocked[i][0])<.0001f);}
+    for(int y=0;y<4;++y){
+        const auto i=y*4+1;
+        CHECK(std::abs(receiverDisabled[i][0]-unblocked[i][0])<.0001f);
+        // Disabling receiving changes the receiver response, not whether its
+        // geometry can occlude a different surface's contact-shadow ray.
+        CHECK(std::abs(blockerReceivingDisabled[i][0]-occluded[i][0])<.0001f);
+    }
     pass.destroy(f.adapter);
 #else
     SKIP_TEST("Windows device fixture required");

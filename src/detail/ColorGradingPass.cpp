@@ -262,8 +262,7 @@ void ColorGradingPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource program =
-        pool.acquire(kColorGradingPhoskiaSource, kColorGradingCacheKey);
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquire(kColorGradingPhoskiaSource, kColorGradingCacheKey); }));
     const ayt::shader::BindingId inputColor = program.isValid()
         ? program.getTextureBinding("inputColor")
         : ayt::shader::InvalidBinding;

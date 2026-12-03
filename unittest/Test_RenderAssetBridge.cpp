@@ -2,6 +2,7 @@
 #include "detail/RenderAssetBridge.h"
 #include "detail/VertexLayoutBridge.h"
 #include "detail/RenderResourceManager.h"
+#include "detail/OwnedProgram.h"
 #include "detail/RenderPass.h"
 #include "detail/TextureImageLoader.h"
 #include "AYRenderer/PbrShaderSources.h"
@@ -15,16 +16,22 @@
 #include "AYResource/ResourceBootstrap.h"
 #include "AYResource/ResourceManager.h"
 #include "AYShader/ShaderResourcePool.h"
+#include "AYShader/Phoskia.h"
+#include "AYShader/BGFXConverter.h"
 #include "AYIO/File.h"
 #include "AYIO/Env.h"
 #include "AYTest.h"
 
 #include <bgfx/bgfx.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <sys/stat.h>
 #include <vector>
 
@@ -918,6 +925,123 @@ TEST_CASE(shared_material_program_survives_destroy_reload_and_final_owner_reclai
     removeFile(shaderPath);
 }
 
+TEST_CASE(shared_program_ownership_crosses_resource_managers_and_external_hosts)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for explicit program lifetime checks");
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    CHECK(adapter.initialize(init));
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    RenderResourceManager scene(adapter, pool), preview(adapter, pool);
+    auto a = scene.createMaterialFromPhoskia(kBridgeMaterialShader, "owned-shared-program");
+    auto b = preview.createMaterialFromPhoskia(kBridgeMaterialShader, "owned-shared-program");
+    CHECK(a.isValid() && b.isValid());
+    if (a.isValid() && b.isValid()) {
+        const auto program = scene.materials().at(a.id).shader;
+        CHECK(preview.materials().at(b.id).shader == program);
+        auto external = pool.retainProgram(program);
+        CHECK(external.isValid());
+        scene.shutdown();
+        CHECK(program.isValid());
+        CHECK(preview.materials().at(b.id).shader.isValid());
+        auto reopened = scene.createMaterialFromPhoskia(kBridgeMaterialShader, "owned-shared-program");
+        CHECK(reopened.isValid());
+        if (reopened.isValid()) {
+            CHECK(scene.materials().at(reopened.id).shader == program);
+            scene.destroyMaterial(reopened);
+        }
+        auto borrowed = program;
+        CHECK(pool.tryRelease(borrowed)
+            == ayt::shader::ShaderProgramReleaseResult::DeferredByOwner);
+        CHECK_FALSE(borrowed.isValid());
+        CHECK(program.isValid());
+        preview.destroyMaterial(b);
+        pool.collectReleasedPrograms();
+        CHECK(external.isValid());
+        CHECK(program.isValid());
+        external.reset();
+        pool.collectReleasedPrograms();
+        CHECK_FALSE(program.isValid());
+    }
+    scene.shutdown();
+    preview.shutdown();
+    pool.shutdown();
+    adapter.shutdown();
+}
+
+TEST_CASE(owned_material_watch_keeps_failed_version_and_accepts_next_source_revision)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for owned shader reload checks");
+    const auto path = tempPath("owned_program_reload.phoskia");
+    CHECK(writeTextFile(path, kBridgeMaterialShader));
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    CHECK(adapter.initialize(init));
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    pool.setHotReloadEnabled(true);
+    RenderResourceManager resources(adapter, pool);
+    auto material = resources.createMaterialFromFile(path);
+    CHECK(material.isValid());
+    if (material.isValid()) {
+        const auto original = resources.materials().at(material.id).shader;
+        auto oldVersionConsumer = pool.retainProgram(original);
+        const auto observeNextRevision = [&](uint64_t previous) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (std::chrono::steady_clock::now() < deadline) {
+                pool.pollHotReload();
+                if (pool.programSourceRevision(original) > previous) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return false;
+        };
+        CHECK(writeTextFile(path, "material broken { fragment { return ; } }"));
+        CHECK(observeNextRevision(0));
+        CHECK(pool.isProgramStale(original));
+        CHECK(pool.programSourceRevision(original) > 0);
+        resources.refreshMaterialsAfterHotReload();
+        CHECK(resources.materials().at(material.id).shader == original);
+        CHECK(original.isValid());
+        const auto failedRevision = pool.programSourceRevision(original);
+        resources.refreshMaterialsAfterHotReload();
+        pool.pollHotReload();
+        CHECK(pool.programSourceRevision(original) == failedRevision);
+        CHECK(original.isValid());
+        CHECK(writeTextFile(path, std::string(kBridgeMaterialShader) + "\n// next source revision\n"));
+        CHECK(observeNextRevision(failedRevision));
+        CHECK(pool.programSourceRevision(original) > failedRevision);
+        resources.refreshMaterialsAfterHotReload();
+        const auto replacement = resources.materials().at(material.id).shader;
+        CHECK(replacement.isValid());
+        CHECK(replacement != original);
+        CHECK_FALSE(pool.isProgramStale(replacement));
+        CHECK(oldVersionConsumer.isValid());
+        oldVersionConsumer.reset();
+        pool.collectReleasedPrograms();
+        CHECK_FALSE(original.isValid());
+        resources.destroyMaterial(material);
+        pool.collectReleasedPrograms();
+        CHECK_FALSE(replacement.isValid());
+    }
+    resources.shutdown();
+    pool.shutdown();
+    adapter.shutdown();
+    removeFile(path);
+}
+
 TEST_CASE(forced_sc_bridge_keeps_material_instances_distinct_while_sharing_the_program)
 {
     using namespace ayt::render;
@@ -1130,6 +1254,211 @@ TEST_CASE(renderer_refresh_registration_follows_moves_and_shutdown_keeps_newer_o
     CHECK(report.cpuRefreshed);CHECK_FALSE(report.needsAttention());CHECK(notifications==1);
     CHECK(report.paths.size()==1);if(report.paths.size()==1)CHECK(report.paths[0].consumer=="later observer");
     CHECK(cpu.clearRefreshObserver(foreign));cpu.unloadAll();cpu.setAutoWatchLoadedResources(true);removeFile(path);
+}
+
+TEST_CASE(material_reload_retries_the_same_source_revision_after_program_capacity_recovers)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    using namespace ayt::shader;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for material capacity recovery regression");
+    const auto path = tempPath("material_reload_capacity.phoskia");
+    CHECK(writeTextFile(path, kBridgeMaterialShader));
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    const bool ready = adapter.initialize(init);
+    CHECK(ready);
+    if (!ready) { removeFile(path); return; }
+    ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    pool.setHotReloadEnabled(true);
+    RenderResourceManager resources(adapter, pool);
+    struct Cleanup {
+        RenderResourceManager& resources;
+        ShaderResourcePool& pool;
+        BGFXAdapter& adapter;
+        const std::string& path;
+        ~Cleanup() { resources.shutdown(); pool.shutdown(); adapter.shutdown(); removeFile(path); }
+    } cleanup{resources, pool, adapter, path};
+    const auto material = resources.createMaterialFromFile(path);
+    CHECK(material.isValid());
+    if (!material.isValid()) return;
+    const auto original = resources.materials().at(material.id).shader;
+    BGFXCompileOptions options;
+    options.shadercPath = AY_SHADER_SHADERC_HINT;
+    options.platform = "windows";
+    options.profile = "s_5_0";
+    options.includeDirs = {AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT};
+    CompiledShaderProgram compiled;
+    phoskia::Compiler compiler;
+    compiler.compileToProgram(kBridgeMaterialShader, {}, options, compiled);
+    CHECK(compiled.success);
+    if (!compiled.success) return;
+    std::vector<ShaderProgramOwner> consumers;
+    consumers.reserve(255);
+    for (size_t i = 0; i < 255; ++i) {
+        consumers.push_back(pool.retainProgram(pool.acquire(compiled)));
+        CHECK(consumers.back().isValid());
+        if (!consumers.back().isValid()) return;
+    }
+    CHECK(writeTextFile(path, std::string(kBridgeMaterialShader) + "\n// hot revision under pressure\n"));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!pool.isProgramStale(original) && std::chrono::steady_clock::now() < deadline) {
+        pool.pollHotReload();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(pool.isProgramStale(original));
+    const auto revision = pool.programSourceRevision(original);
+    resources.refreshMaterialsAfterHotReload();
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::Capacity);
+    CHECK(resources.materials().at(material.id).shader == original);
+    CHECK(original.isValid());
+    resources.refreshMaterialsAfterHotReload();
+    CHECK(resources.materials().at(material.id).shader == original);
+    consumers.front().reset();
+    pool.collectReleasedPrograms();
+    CHECK(pool.programSourceRevision(original) == revision);
+    resources.refreshMaterialsAfterHotReload();
+    const auto replacement = resources.materials().at(material.id).shader;
+    CHECK(replacement.isValid());
+    CHECK(replacement != original);
+    CHECK_FALSE(pool.isProgramStale(replacement));
+}
+
+TEST_CASE(named_matrix_overrides_remain_distinct_and_rebind_after_shader_reload)
+{
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    if (!fileExists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("shaderc is required for named matrix reload regression");
+    const char* source = R"(
+material NamedMatrices {
+    uniform mat4 MatrixA
+    uniform mat4 MatrixB
+    vertex {
+        in pos : position
+        return modelViewProjection * MatrixA * vec4(pos, 1.0)
+    }
+    fragment {
+        return MatrixB * vec4(0.1, 0.2, 0.3, 1.0)
+    }
+}
+)";
+    const auto path = tempPath("named_matrix_overrides.phoskia");
+    CHECK(writeTextFile(path, source));
+    BGFXAdapter adapter;
+    BGFXInitParams init;
+    init.backend = Backend::Noop;
+    const bool ready = adapter.initialize(init);
+    CHECK(ready);
+    if (!ready) { removeFile(path); return; }
+    ayt::shader::ShaderResourcePool pool;
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    RenderResourceManager resources(adapter, pool);
+    struct Cleanup {
+        RenderResourceManager& resources;
+        ayt::shader::ShaderResourcePool& pool;
+        BGFXAdapter& adapter;
+        const std::string& path;
+        ~Cleanup() { resources.shutdown(); pool.shutdown(); adapter.shutdown(); removeFile(path); }
+    } cleanup{resources, pool, adapter, path};
+    const auto material = resources.createMaterialFromFile(path);
+    CHECK(material.isValid());
+    if (!material.isValid()) return;
+    auto first = ayt::math::Float4x4::identity();
+    auto second = ayt::math::Float4x4::identity();
+    for (int i = 0; i < 16; ++i) {
+        first.ptr()[i] = static_cast<float>(i + 1);
+        second.ptr()[i] = static_cast<float>(i + 101);
+    }
+    resources.setMaterialMatrix4(material, "MatrixA", first);
+    resources.setMaterialMatrix4(material, "MatrixB", second);
+    const auto checkMatrices = [&] {
+        const auto& gpu = resources.materials().at(material.id);
+        CHECK(gpu.uniformSlots.size() == 2);
+        for (const auto* name : {"MatrixA", "MatrixB"}) {
+            const auto slot = std::find_if(gpu.uniformSlots.begin(), gpu.uniformSlots.end(),
+                [name](const auto& value) { return value.name == name; });
+            CHECK(slot != gpu.uniformSlots.end());
+            if (slot == gpu.uniformSlots.end()) continue;
+            CHECK(slot->binding != ayt::shader::InvalidBinding);
+            CHECK(slot->binding == gpu.shader.getUniformBinding(name));
+            CHECK(slot->size == sizeof(float) * 16);
+            float uploaded[16] = {};
+            std::memcpy(uploaded, slot->data, sizeof(uploaded));
+            const float* authored = name[6] == 'A' ? first.ptr() : second.ptr();
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 4; ++col)
+                    CHECK(uploaded[col * 4 + row] == authored[row * 4 + col]);
+        }
+    };
+    checkMatrices();
+    second.ptr()[3] = 207.0f;
+    resources.setMaterialMatrix4(material, "MatrixB", second);
+    checkMatrices(); // Updating one name must not add a duplicate or overwrite its peer.
+    const auto original = resources.materials().at(material.id).shader;
+    CHECK(writeTextFile(path, std::string(source) + "\n// distinct source version\n"));
+    CHECK(resources.reloadMaterialsForShaderFile(path) == 1);
+    CHECK(resources.materials().at(material.id).shader != original);
+    checkMatrices();
+}
+
+TEST_CASE(program_owner_acquisition_recovers_expired_cache_promotion_once)
+{
+    using namespace ayt::render::detail;
+    using namespace ayt::shader;
+    if (!std::filesystem::exists(AY_SHADER_SHADERC_HINT))
+        SKIP_TEST("Configured shaderc is unavailable");
+    BGFXAdapter adapter;
+    BGFXInitParams init; init.backend = ayt::render::Backend::Noop;
+    const bool initialized = adapter.initialize(init);
+    CHECK(initialized); if (!initialized) return;
+    ShaderResourcePool pool;
+    struct Cleanup {
+        ShaderResourcePool& pool; BGFXAdapter& adapter;
+        ~Cleanup() { pool.shutdown(); adapter.shutdown(); }
+    } cleanup{pool, adapter};
+    pool.setShadercExecutable(AY_SHADER_SHADERC_HINT);
+    pool.setBgfxIncludeDirs({AY_SHADER_BGFX_COMMON_HINT, AY_SHADER_BGFX_SRC_HINT});
+    pool.resolvePlatformFromRenderer();
+    const std::string source = "material OwnerPromotion { vertex { in p:position; "
+        "return vec4(p,1.0) } fragment { return vec4(0.25) } }";
+    const auto original = pool.acquire(source, "owner-promotion");
+    auto lastOwner = pool.retainProgram(original);
+    CHECK(lastOwner.isValid()); if (!lastOwner.isValid()) return;
+    unsigned requests = 0;
+    OwnedProgram held(acquireProgramOwner(pool, [&] {
+        ++requests;
+        const auto borrowed = pool.acquire(source, "owner-promotion");
+        if (requests == 1) {
+            CHECK(borrowed == original);
+            std::thread worker([owner = std::move(lastOwner)]() mutable { owner.reset(); });
+            worker.join();
+            CHECK_FALSE(borrowed.isValid());
+        }
+        return borrowed;
+    }));
+    CHECK(requests == 2);
+    CHECK(held.isValid());
+    CHECK(held != original);
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::None);
+    CHECK_FALSE(original.isValid());
+    requests = 0;
+    const auto rejected = acquireProgramOwner(pool, [&] {
+        ++requests;
+        return pool.acquire("material Invalid { fragment { return ; } }");
+    });
+    CHECK_FALSE(rejected.isValid());
+    CHECK(requests == 1);
+    CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::Other);
+    CHECK(held.isValid());
+    held.reset(); pool.collectReleasedPrograms();
 }
 
 TEST_SUITE_END

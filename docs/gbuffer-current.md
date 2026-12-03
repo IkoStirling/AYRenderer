@@ -1,6 +1,6 @@
 # GBuffer 当前架构与数据契约
 
-> 当前契约：`material-contract-v3-model-coverage-split`，适用于 Deferred 路径。
+> 当前源码契约：`material-contract-v4-world32-hdr-emissive`，适用于 Deferred 路径。2026-12-03 格式与纹理alias修复在D3D11/D3D12各通过2例85468断言；固定格式exe的既有时域/实例化/PBR重放集成回归也已双后端通过（18例11192断言）。这不替代后续TAA算法改动的独立门禁。原格式失败和修复后证据见 [精度设计与验收](gbuffer-world-precision-design-20261202.md)。
 
 ## 1. Pass 责任
 
@@ -17,11 +17,14 @@ Pass 有两层有效性：
 |---|---|---|---|---|
 | RT0 | RGBA8 | Albedo | Metallic | Lighting, Debug |
 | RT1 | RGBA8 | 世界法线，编码至 `[0,1]` | Roughness | Lighting, SSAO, Debug |
-| RT2 | RGBA16F | World position | AO + MaterialModel 打包值 | Lighting, SSAO, DepthHaze, Debug |
-| RT3 | RGBA8 | Emissive | Geometry coverage | Lighting, Debug |
+| RT2 | RGBA32F | 绝对 World position | AO + MaterialModel 打包值 | Lighting, SSAO, SSR, DepthHaze, Decal, Debug |
+| RT3 | RGBA16F | HDR Emissive | 几何覆盖与接收阴影标志 | Lighting, Decal, SSR, TAA, Debug |
 | Depth | D24S8 | 不透明/剪切深度 | — | MotionVector（借用）、Debug |
 
-颜色 MRT 总带宽为 160 bpp，本轮没有增加附件或像素带宽。附件索引和 CPU 编解码集中在 `GBufferLayout`。
+颜色 MRT 的逻辑存储为 256 bpp（32 B/pixel），较旧版增加12 B/pixel，附件数不变。
+附件索引、四颜色格式和 CPU 编解码集中在 `GBufferLayout`；主 GBuffer 与两组 Decal 替换目标共用同一格式表。
+RT2 保持绝对坐标语义并避免 binary16 存储合并/截断世界位置，RT3 保留大于1的发光值。
+不支持所需格式的设备不静默退回低精度附件。实际分配、采样流量和帧耗仍取决于设备，不能由逻辑字节数推断。
 
 RT2.a 的编码为：
 
@@ -36,7 +39,9 @@ AO = clamp(packed - materialModel * 2.0, 0.0, 1.0)
 - `StandardLit = 0`：标准 PBR 光照。
 - `Unlit = 1`：输出 `albedo + emissive`，不参与光照。
 
-RT3.a 仅表示几何覆盖率，不再与材质模型复用；Lighting 仍使用它区分几何和背景。
+RT3.a 为 0 时表示背景，为 0.75 时表示几何存在且关闭阴影接收，为 1 时表示正常接收阴影。
+几何判据仍为 alpha 至少 0.5，接收阴影的判据为 alpha 至少 0.875。
+Decal 透传该通道，点光接触阴影仍把 0.75 的有效表面用于遮挡其他物体。
 
 ## 3. 数据流
 
@@ -53,7 +58,7 @@ GBufferPass (view 7)
         │          ├──► DepthHazePass
         │          └──► GBufferDebugPass (view 250)
         ├─ Depth ──► MotionVectorPass (view 3, color-only replay)
-                   └─ RG16F velocity ──► TAAPass
+                   └─ RGBA16F motion/depth/validity ──► TAAPass
         └─ Depth ───────────────────────────► GBufferDebugPass
 ```
 
@@ -66,7 +71,7 @@ renderer.setMaterialModel(material, MaterialModel::Unlit);
 ## 4. 本轮未采用的改动
 
 - **删除 RT2 WorldPosition，从 Depth 重建**：当前 D3D 路径已有重建失败的回归记录，且 Lighting、SSAO、DepthHaze 与阴影都依赖世界坐标。在真实 GPU capture 和跨后端验证前保留 RT2。
-- **把 Velocity 作为第五张 GBuffer MRT**：未采用。当前由独立 `MotionVectorPass` 在 TAA 启用时按需分配全分辨率 `RG16F`（32 bpp）并借用 GBuffer depth；GBuffer 关闭 TAA 时仍保持 160 bpp、零 velocity 分配。代价是 TAA 路径多一次 opaque/cutout 几何重放，换取默认 Deferred 路径不永久增加 MRT 带宽，也为未来降分辨率/按需消费者保留独立演进空间。
+- **把 Velocity 作为第五张 GBuffer MRT**：未采用。当前由独立 `MotionVectorPass` 在 TAA 启用时按需分配全分辨率 `RGBA16F`（64 bpp，XY速度、前帧投影深度及有效性）并借用 GBuffer depth；GBuffer 关闭 TAA 时保持256 bpp、零 motion 分配。代价是 TAA 路径多一次 opaque/cutout 几何重放，保留按需分配和独立演进空间。
 
 ## 5. 调试通道
 

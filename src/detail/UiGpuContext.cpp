@@ -1,4 +1,5 @@
 #include "detail/UiGpuContext.h"
+#include "detail/OwnedProgram.h"
 #include "detail/BuiltinShaderCatalog.h"
 
 
@@ -469,8 +470,11 @@ bool UiGpuContext::initialize(shader::ShaderResourcePool& shaderPool, BGFXAdapte
         return false;
     };
 
-    _shader = shaderPool.acquireFromBgfxSc(kVsUi, kFsUi, kVaryingDef, "editor_ui_flat");
-    if (!_shader.isValid()) {
+    _shaderOwner = acquireProgramOwner(shaderPool, [&] {
+        return shaderPool.acquireFromBgfxSc(kVsUi, kFsUi, kVaryingDef, "editor_ui_flat");
+    });
+    _shader = _shaderOwner.resource();
+    if (!_shaderOwner.isValid()) {
         std::fprintf(stderr, "[UiGpuContext] UI shader acquire failed\n");
         for (const auto& error : shaderPool.lastCompileErrors())
             std::fprintf(stderr, "  %s\n", error.c_str());
@@ -492,8 +496,11 @@ bool UiGpuContext::initialize(shader::ShaderResourcePool& shaderPool, BGFXAdapte
     }
     _whiteTexture = white.idx;
 
-    _sdfShader = shaderPool.acquireFromBgfxSc(kVsUiSdf, kFsUiSdf, kVaryingDefUiSdf, "editor_ui_sdf_cw");
-    if (!_sdfShader.isValid()) {
+    _sdfShaderOwner = acquireProgramOwner(shaderPool, [&] {
+        return shaderPool.acquireFromBgfxSc(kVsUiSdf, kFsUiSdf, kVaryingDefUiSdf, "editor_ui_sdf_cw");
+    });
+    _sdfShader = _sdfShaderOwner.resource();
+    if (!_sdfShaderOwner.isValid()) {
         std::fprintf(stderr, "[UiGpuContext] UI SDF shader acquire failed\n");
         for (const auto& error : shaderPool.lastCompileErrors())
             std::fprintf(stderr, "  %s\n", error.c_str());
@@ -517,18 +524,19 @@ bool UiGpuContext::initialize(shader::ShaderResourcePool& shaderPool, BGFXAdapte
     return true;
 }
 
-void UiGpuContext::shutdown(shader::ShaderResourcePool& /*shaderPool*/, BGFXAdapter& adapter)
+void UiGpuContext::shutdown(shader::ShaderResourcePool& shaderPool, BGFXAdapter& adapter)
 {
     if (bgfx::getRendererType() != bgfx::RendererType::Count && _whiteTexture != kInvalidIdx)
         adapter.destroy(bgfx::TextureHandle{_whiteTexture});
     _whiteTexture = kInvalidIdx;
 
-    // Source/raw acquires deduplicate pool-owned tokens. Invalidating either
-    // program here also invalidates another live UI backend (including when
-    // this context only partly initialized). Borrow the cache like the Passes;
-    // the pool owns cache eviction and final program destruction.
+    // Leases protect every other context sharing these programs. Actual GPU
+    // retirement occurs here on the submission owner, never in a lease deleter.
+    _shaderOwner.reset();
+    _sdfShaderOwner.reset();
     _shader.reset();
     _sdfShader.reset();
+    shaderPool.collectReleasedPrograms();
     _texColorBinding = shader::InvalidBinding;
     _sdfTexBinding = shader::InvalidBinding;
     _sdfRadiusBinding = shader::InvalidBinding;

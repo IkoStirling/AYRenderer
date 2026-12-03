@@ -216,18 +216,17 @@ void BloomExtractPass::ensureProgram(shader::ShaderResourcePool& pool)
     static const char* s_acquiredCacheKey = nullptr;
     if (s_acquiredCacheKey != ayt::render::kBloomExtractCacheKey) {
         _program.reset();
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         s_acquiredCacheKey = ayt::render::kBloomExtractCacheKey;
     }
 
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
-    ayt::shader::ShaderResource acquired =
-        pool.acquire(ayt::render::kBloomExtractPhoskiaSource,
-                     ayt::render::kBloomExtractCacheKey);
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(ayt::render::kBloomExtractPhoskiaSource,
+                     ayt::render::kBloomExtractCacheKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[BloomExtractPass] Phoskia acquire failed; "
                      "bloom-extract will skip (S1a = 0 draw).\n");
@@ -236,7 +235,7 @@ void BloomExtractPass::ensureProgram(shader::ShaderResourcePool& pool)
         }
         return;
     }
-    _program        = acquired;
+    _program = std::move(acquired);
     _uBloomThreshold = _program.getUniformBinding("bloomThreshold");
     _uSourceTexelSize = _program.getUniformBinding("sourceTexelSize");
     _tSceneColor     = _program.getTextureBinding("sceneColor");
@@ -268,7 +267,7 @@ void BloomExtractPass::destroyResources(BGFXAdapter& adapter)
     _uBloomThreshold = ayt::shader::InvalidBinding;
     _uSourceTexelSize = ayt::shader::InvalidBinding;
     _tSceneColor     = ayt::shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
     _producedThisFrame = false;
 }
 

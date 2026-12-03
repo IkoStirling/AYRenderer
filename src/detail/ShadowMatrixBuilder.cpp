@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace ayt::render::detail
@@ -241,13 +242,16 @@ bool perspectiveRange(const ayt::math::Float4x4& projection,
     const bool perspective = std::fabs(projection(3, 2)) > 0.5f
         && std::fabs(projection(3, 3)) < 1.0e-5f
         && std::isfinite(m22) && std::isfinite(m23);
-    if (!perspective || std::fabs(m22) < 1.0e-6f
-        || std::fabs(m22 - 1.0f) < 1.0e-6f) {
+    if (!perspective || m22 < 1.0f || m23 >= 0.0f) {
         return false;
     }
     nearZ = -m23 / m22;
-    farZ = -m23 / (m22 - 1.0f);
-    return std::isfinite(nearZ) && std::isfinite(farZ)
+    // Wide finite LH cameras can round m22 to exactly one in float. Their
+    // matrix then represents an infinite far plane; maxDistance/sliceFar
+    // still bound shadow work. An epsilon check wrongly disabled near CSM.
+    farZ = m22 == 1.0f ? std::numeric_limits<float>::infinity()
+                       : -m23 / (m22 - 1.0f);
+    return std::isfinite(nearZ)
         && nearZ > 0.0f && farZ > nearZ;
 }
 
@@ -471,15 +475,19 @@ bool buildDirectionalCascadeMatrices(
     const ayt::math::FVector3 eye = center - dir * (radius * 2.0f);
     const ayt::math::Float4x4 lightView = ayt::math::lh::lookAt(eye, center, up);
 
-    const ayt::math::FVector4 lightCenter = lightView
-        * ayt::math::FVector4(center.x, center.y, center.z, 1.0f);
     const float resolution = static_cast<float>(std::max<uint16_t>(
         shadowResolution, 1u));
     const float worldUnitsPerTexel = (radius * 2.0f) / resolution;
-    const float snappedX = std::floor(lightCenter.x / worldUnitsPerTexel + 0.5f)
-        * worldUnitsPerTexel;
-    const float snappedY = std::floor(lightCenter.y / worldUnitsPerTexel + 0.5f)
-        * worldUnitsPerTexel;
+    // The camera-following light view maps the slice center to x=y=0.
+    // Snap a fixed world origin instead: offset the orthographic window so
+    // that fixed geometry advances only in complete shadow texels.
+    const auto snapOffset = [worldUnitsPerTexel](float origin) {
+        const double texel = worldUnitsPerTexel;
+        return static_cast<float>(double(origin)
+            - std::floor(double(origin) / texel + 0.5) * texel);
+    };
+    const float snappedX = snapOffset(lightView(0, 3));
+    const float snappedY = snapOffset(lightView(1, 3));
 
     float minZ = 1.0e9f;
     float maxZ = -1.0e9f;
@@ -498,10 +506,12 @@ bool buildDirectionalCascadeMatrices(
         maxZ = midZ + kMinZSpan * 0.5f;
     }
 
-    const ayt::math::Float4x4 lightProjection = ayt::math::lh::ortho(
-        snappedX - radius, snappedX + radius,
-        snappedY - radius, snappedY + radius,
-        minZ, maxZ);
+    ayt::math::Float4x4 lightProjection = ayt::math::lh::ortho(
+        -radius, radius, -radius, radius, minZ, maxZ);
+    // Explicit translation column preserves an affine orthographic w=1.
+    // Do not put this offset into the homogeneous row.
+    lightProjection(0, 3) = -snappedX / radius;
+    lightProjection(1, 3) = -snappedY / radius;
     writeMatrices(lightView, lightProjection,
                   outView, outProj, outViewProj,
                   outViewColMajor, outProjColMajor,

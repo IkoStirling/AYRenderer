@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 #include "AYShader/ShaderResource.h"
 
 #include "detail/FullscreenPassGeometry.h"
@@ -47,7 +50,7 @@ public:
 
 private:
     FullscreenPassGeometry _fullscreen;
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     ayt::shader::BindingId _tSceneColor = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _tPreviousExposure = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _uExposureRange = ayt::shader::InvalidBinding;
@@ -59,7 +62,7 @@ private:
     bool _enabled = false;
     bool _historyValid = false;
     bool _producedThisFrame = false;
-    bool _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
     float _keyValue = 0.18f;
     float _minimum = 0.25f;
     float _maximum = 4.0f;

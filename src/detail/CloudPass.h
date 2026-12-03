@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "detail/RenderPass.h"
 #include "detail/FullscreenPassGeometry.h"
 namespace ayt::render::detail {
@@ -10,7 +12,7 @@ public:
     void destroyResources(BGFXAdapter& adapter) override;
 private:
  FullscreenPassGeometry _geometry;
- shader::ShaderResource _program;
+ OwnedProgram _program;
  bgfx::TextureHandle _noise=BGFX_INVALID_HANDLE,_weather=BGFX_INVALID_HANDLE;
  uint32_t _weatherSeed=0;
  uint32_t _seed=0;

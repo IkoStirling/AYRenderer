@@ -176,8 +176,8 @@ TEST_CASE(motion_vector_shader_contract_covers_rigid_skin_cutout_and_sentinel)
     CHECK(cutout.find("texture2d opacityMap") != std::string::npos);
     CHECK(cutout.find("discard") != std::string::npos);
     CHECK(std::string(ayt::render::detail::kMotionVectorCacheKeyCStr)
-          == "motion_vector_phoskia_rgba16f_depth_footprint_v7_reactive");
-    CHECK(cutout.find("fwidth(previousDepth)") < cutout.find("if (surfaceAlpha"));
+          == "motion_vector_phoskia_rgba16f_complement_footprint_v9");
+    CHECK(cutout.find("fwidth(previousNdcDepth)") < cutout.find("if (surfaceAlpha"));
 }
 
 TEST_CASE(motion_vector_noop_backend_returns_zero_and_lifecycle_is_idempotent)

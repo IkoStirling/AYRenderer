@@ -10,7 +10,7 @@ uint32_t AnalogDisplayPass::execute(PassExecContext& c) {
     if(!_geometry.ensure(c.adapter))return 0;
     if(!_program.isValid()) {
         if(_retryFrames){--_retryFrames;return 0;}
-        _program=c.pool.acquire(analogDisplayPhoskiaSource(),kAnalogDisplayCacheKey);
+        _program = acquireProgramOwner(c.pool, [&] { return c.pool.acquire(analogDisplayPhoskiaSource(),kAnalogDisplayCacheKey); });
         if(!_program.isValid()){_retryFrames=120;return 0;}
     }
     const auto texture=_program.getTextureBinding("inputColor");

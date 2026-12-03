@@ -105,8 +105,7 @@ void PresentPass::ensureProgram(shader::ShaderResourcePool& pool)
         return;
     }
 
-    ayt::shader::ShaderResource program =
-        pool.acquire(kPresentPhoskiaSource, kPresentCacheKey);
+    OwnedProgram program(acquireProgramOwner(pool, [&] { return pool.acquire(kPresentPhoskiaSource, kPresentCacheKey); }));
     const ayt::shader::BindingId finalColor = program.isValid()
         ? program.getTextureBinding("finalColor")
         : ayt::shader::InvalidBinding;

@@ -1,4 +1,6 @@
 #pragma once
+
+#include "detail/OwnedProgram.h"
 #include "detail/RenderPass.h"
 #include "detail/VolumetricGrid.h"
 #include "detail/VolumetricHistoryState.h"
@@ -33,7 +35,7 @@ private:
  uint32_t finishIntegration(PassExecContext& ctx,bgfx::FrameBufferHandle integration,bgfx::TextureHandle input);
  static constexpr uint8_t kReconstructViewId=242;
  FullscreenPassGeometry _geometry;
- shader::ShaderResource _program,_reconstruction,_froxelDensity,_froxelIntegration,_froxelHistory;
+ OwnedProgram _program,_reconstruction,_froxelDensity,_froxelIntegration,_froxelHistory;
  VolumetricFrameStats _stats;
 };
 }

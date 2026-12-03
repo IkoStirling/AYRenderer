@@ -1,5 +1,8 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+#include "detail/ProgramAcquireFailure.h"
+
 // §Skybox0 (2026-07-23) — SkyboxPass: fullscreen-triangle Skybox
 // pass on view 6 (slot 1 in 7-slot Deferred pipeline; between
 // Shadow and GBuffer). Writes sceneSkyFbo (RGBA8) so LightingPass
@@ -231,12 +234,12 @@ private:
     // GBufferPass::_program at GBufferPass.h:190). Lazy-acquired by
     // ensureProgram(); consumed by execute() for the fullscreen
     // triangle submit.
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     // Mirror LightingPass _programReady semantics: _program.isValid()
     // OR _programReady=true (set on success); failure path leaves
     // _programReady=false (acquire failed → skip).
     bool _programReady         = false;
-    bool _programAcquireFailed = false;
+    ProgramAcquireFailure _programAcquireFailed;
 
     // §P5.5 D (2026-07-23) — host-uploaded cube map handle. Producer
     // state (mirror shadowFbo / lightingFbo / gbufferAlbedoRt). Set

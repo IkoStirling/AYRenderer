@@ -1,6 +1,8 @@
 #include "detail/RenderResourceManager.h"
+#include "detail/OwnedProgram.h"
 #include "detail/WireframeGeometry.h"
 #include "detail/PbrSurfaceBinding.h"
+#include "detail/BgfxMatrix.h"
 
 #include "detail/RenderAssetBridge.h"
 #include "detail/TextureImageLoader.h"
@@ -21,6 +23,7 @@
 
 #include <bgfx/bgfx.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -325,13 +328,12 @@ void RenderResourceManager::shutdown()
 void RenderResourceManager::releaseAllMaterials()
 {
     for (auto it = _materials.begin(); it != _materials.end(); ++it) {
-        if (it->second.shader.isValid()) {
-            _shaderPool.release(it->second.shader);
-        }
+        releaseMaterialShader(it->second);
         it->second = GpuMaterial{};
     }
     _materials.clear();
     _materialCacheByKey.clear();
+    _shaderPool.collectReleasedPrograms();
 }
 
 void RenderResourceManager::destroyAllMeshes()
@@ -424,25 +426,28 @@ void RenderResourceManager::destroyMaterialGpuOnly(uint64_t id)
 
 void RenderResourceManager::releaseMaterialShader(GpuMaterial& material)
 {
-    // acquire/compile deduplicates tokens; release invalidates ALL their copies.
-    // Keep ownership in the existing material table rather than duplicating it
-    // in a second reference-count map (GPU-only reload moves material entries).
-    const bool shared = std::any_of(_materials.begin(), _materials.end(),
-        [&](const auto& entry) {
-            return &entry.second != &material && entry.second.shader == material.shader;
-        });
-    if (!shared && material.shader.isValid()) {
-        _shaderPool.release(material.shader);
-    }
-    material.shader.reset();
+    material.shaderOwner.reset();
+    // The pool sees every explicit holder, including other RRM instances,
+    // Passes, UI backends and advanced hosts sharing this program.
+    _shaderPool.release(material.shader);
+    material.lastShaderReloadAttempt = 0;
+    material.shaderReloadFailure.reset();
 }
 
-void RenderResourceManager::replaceMaterialShader(GpuMaterial& material, shader::ShaderResource shader)
+bool RenderResourceManager::replaceMaterialShader(GpuMaterial& material, shader::ShaderProgramOwner owner)
 {
+    if (!owner.isValid()) return false;
+    const auto shader = owner.resource();
     if (material.shader != shader) {
+        // Pin the replacement before releasing anything: source deduplication
+        // can otherwise make a replacement destroy its own backing program.
         releaseMaterialShader(material);
         material.shader = shader;
     }
+    material.shaderOwner = std::move(owner);
+    material.lastShaderReloadAttempt = _shaderPool.programSourceRevision(shader);
+    material.shaderReloadFailure.reset();
+    return true;
 }
 
 MeshHandle RenderResourceManager::uploadMeshInternal(const void* vertices,
@@ -695,9 +700,40 @@ MeshHandle RenderResourceManager::createTexturedUnitCube()
     if (!_adapter.isInitialized()) {
         return {};
     }
-    return createMesh(kTexturedCubeVertices,
-                      static_cast<uint32_t>(sizeof(kTexturedCubeVertices) / sizeof(PosUvVertex)),
-                      VertexLayoutDesc::position3TexCoord2(),
+    // The cube is also used by the built-in PBR/Deferred paths. Preserve its
+    // existing positions, winding and UVs while supplying their vertex inputs.
+    struct Vertex {
+        float position[3], normal[3], uv[2], tangent[4];
+        uint8_t boneIndices[4];
+        float boneWeights[4];
+    };
+    constexpr size_t vertexCount = sizeof(kTexturedCubeVertices) / sizeof(PosUvVertex);
+    std::array<Vertex, vertexCount> vertices{};
+    const ayt::math::FVector3 normals[] = {
+        {0,0,-1}, {0,0,1}, {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0},
+    };
+    static_assert(sizeof(normals) / sizeof(normals[0]) * 4 == vertexCount);
+    const auto position = [](const PosUvVertex& vertex) {
+        return ayt::math::FVector3{vertex.x, vertex.y, vertex.z};
+    };
+    for (size_t face = 0; face < vertexCount / 4; ++face) {
+        const auto* corners = kTexturedCubeVertices + face * 4;
+        const auto tangent = (position(corners[1]) - position(corners[0])) * .5f;
+        const auto bitangent = (position(corners[0]) - position(corners[3])) * .5f;
+        const auto& normal = normals[face];
+        const float sign = normal.cross(tangent).dot(bitangent) < 0.f ? -1.f : 1.f;
+        for (size_t i = 0; i < 4; ++i) {
+            const auto& p = corners[i];
+            vertices[face * 4 + i] = {{p.x, p.y, p.z}, {normal.x, normal.y, normal.z},
+                {p.u, p.v}, {tangent.x, tangent.y, tangent.z, sign}, {0,0,0,0}, {1,0,0,0}};
+        }
+    }
+    auto layout = VertexLayoutDesc::position3Normal3TexCoord2();
+    if (!layout.add({VertexAttribute::Tangent, 4, VertexComponentType::Float, false})
+        || !layout.add({VertexAttribute::BoneIndices, 4, VertexComponentType::Uint8, false})
+        || !layout.add({VertexAttribute::BoneWeights, 4, VertexComponentType::Float, false})
+        || layout.strideBytes() != sizeof(Vertex)) return {};
+    return createMesh(vertices.data(), static_cast<uint32_t>(vertexCount), layout,
                       kTexturedCubeIndices,
                       static_cast<uint32_t>(sizeof(kTexturedCubeIndices) / sizeof(uint16_t)));
 }
@@ -878,7 +914,7 @@ MaterialHandle RenderResourceManager::createMaterialFromPhoskia(const std::strin
         }
     }
 
-    shader::ShaderResource shader = _shaderPool.acquire(source, cacheKey);
+    auto shader = acquireProgramOwner(_shaderPool, [&] { return _shaderPool.acquire(source, cacheKey); });
     if (!shader.isValid()) {
         for (const std::string& err : _shaderPool.lastCompileErrors()) {
             std::fprintf(stderr, "  shader: %s\n", err.c_str());
@@ -887,7 +923,7 @@ MaterialHandle RenderResourceManager::createMaterialFromPhoskia(const std::strin
     }
 
     GpuMaterial material;
-    material.shader = shader;
+    if (!replaceMaterialShader(material, std::move(shader))) return out;
 
     const uint64_t id = _nextMaterialId++;
     _materials.emplace(id, std::move(material));
@@ -916,8 +952,7 @@ MaterialHandle RenderResourceManager::createMaterialFromBgfxSc(const std::string
                  cacheKey.empty() ? "(anonymous)" : cacheKey.c_str());
     std::fflush(stderr);
 
-    shader::ShaderResource shader =
-        _shaderPool.acquireFromBgfxSc(vertexSc, fragmentSc, varyingDefSc, cacheKey);
+    auto shader = acquireProgramOwner(_shaderPool, [&] { return _shaderPool.acquireFromBgfxSc(vertexSc, fragmentSc, varyingDefSc, cacheKey); });
     if (!shader.isValid()) {
         std::fprintf(stderr,
                      "[RenderResourceManager] createMaterialFromBgfxSc failed '%s'\n",
@@ -929,9 +964,10 @@ MaterialHandle RenderResourceManager::createMaterialFromBgfxSc(const std::string
         return out;
     }
 
+    GpuMaterial material;
+    if (!replaceMaterialShader(material, std::move(shader))) return out;
     const uint64_t id = _nextMaterialId++;
-    GpuMaterial& mat = _materials.emplace(id, GpuMaterial{}).first->second;
-    mat.shader = shader;
+    _materials.emplace(id, std::move(material));
     out.id = id;
     std::fprintf(stderr,
                  "[RenderResourceManager] bgfx .sc material ready '%s' id=%llu\n",
@@ -1047,7 +1083,7 @@ MaterialHandle RenderResourceManager::createMaterialFromFile(const std::string& 
     // overwrite the first (cube + ground both became ground's gray-green,
     // same tex.idx, no distinct colors / broken shadow readback).
     // The ShaderResourcePool still shares the compiled GPU program.
-    shader::ShaderResource shader = _shaderPool.compileFromFile(path);
+    auto shader = acquireProgramOwner(_shaderPool, [&] { return _shaderPool.compileFromFile(path); });
     if (!shader.isValid()) {
         for (const std::string& err : _shaderPool.lastCompileErrors()) {
             std::fprintf(stderr, "  shader: %s\n", err.c_str());
@@ -1056,7 +1092,7 @@ MaterialHandle RenderResourceManager::createMaterialFromFile(const std::string& 
     }
 
     GpuMaterial material;
-    material.shader           = shader;
+    if (!replaceMaterialShader(material, std::move(shader))) return MaterialHandle{};
     material.shaderSourcePath = path;
 
     const uint64_t id = _nextMaterialId++;
@@ -1071,25 +1107,36 @@ void RenderResourceManager::refreshMaterialsAfterHotReload()
 {
     for (auto& [materialId, material] : _materials) {
         (void)materialId;
-        if (material.shaderSourcePath.empty() || material.shader.isValid()) {
+        if (material.shaderSourcePath.empty()) {
             continue;
         }
+        const uint64_t revision = _shaderPool.programSourceRevision(material.shader);
+        if (material.shader.isValid()
+            && (!_shaderPool.isProgramStale(material.shader)
+                || (revision == material.lastShaderReloadAttempt
+                    && material.shaderReloadFailure.blocked(_shaderPool)))) {
+            continue;
+        }
+        material.lastShaderReloadAttempt = revision;
 
         std::fprintf(stderr,
                      "[RenderResourceManager] hot-reload refresh '%s'\n",
                      material.shaderSourcePath.c_str());
 
-        shader::ShaderResource fresh =
-            _shaderPool.compileFromFile(material.shaderSourcePath);
+        auto fresh = acquireProgramOwner(_shaderPool, [&] { return _shaderPool.compileFromFile(material.shaderSourcePath); });
         if (!fresh.isValid()) {
+            material.shaderReloadFailure.record(_shaderPool);
             for (const std::string& err : _shaderPool.lastCompileErrors()) {
                 std::fprintf(stderr, "  shader reload: %s\n", err.c_str());
             }
             continue;
         }
 
-        replaceMaterialShader(material, fresh);
-        rebindMaterialAfterShaderSwap(material);
+        if (replaceMaterialShader(material, std::move(fresh))) {
+            rebindMaterialAfterShaderSwap(material);
+        } else {
+            material.shaderReloadFailure.record(_shaderPool);
+        }
     }
 }
 
@@ -1115,7 +1162,7 @@ uint32_t RenderResourceManager::reloadMaterialsForShaderFile(const std::string& 
                      shaderPath.c_str(),
                      static_cast<unsigned long long>(materialId));
 
-        shader::ShaderResource fresh = _shaderPool.compileFromFile(shaderPath);
+        auto fresh = acquireProgramOwner(_shaderPool, [&] { return _shaderPool.compileFromFile(shaderPath); });
         if (!fresh.isValid()) {
             for (const std::string& err : _shaderPool.lastCompileErrors()) {
                 std::fprintf(stderr, "  shader reload: %s\n", err.c_str());
@@ -1123,9 +1170,10 @@ uint32_t RenderResourceManager::reloadMaterialsForShaderFile(const std::string& 
             continue;
         }
 
-        replaceMaterialShader(material, fresh);
-        rebindMaterialAfterShaderSwap(material);
-        ++updated;
+        if (replaceMaterialShader(material, std::move(fresh))) {
+            rebindMaterialAfterShaderSwap(material);
+            ++updated;
+        }
     }
     return updated;
 }
@@ -1547,9 +1595,13 @@ void RenderResourceManager::setMaterialMatrix4(MaterialHandle material, const ch
     }
 
     GpuMaterial& mat = it->second;
-    mat.mat4Override    = matrix;
-    mat.hasMat4Override = true;
-    mat.mat4Binding     = mat.shader.getUniformBinding(uniformName);
+    const auto binding = mat.shader.getUniformBinding(uniformName);
+    float columnMajor[16];
+    toBgfxColumnMajor(matrix, columnMajor);
+    // Keep author identity beside the payload, just like scalar/vector values.
+    // Both Forward and Transparent upload these slots and hot reload rebinds
+    // them by name; a second matrix must not overwrite the first one.
+    storeUniformSlot(mat, uniformName, binding, columnMajor, sizeof(columnMajor));
 }
 
 void RenderResourceManager::setMaterialTexture(MaterialHandle material,

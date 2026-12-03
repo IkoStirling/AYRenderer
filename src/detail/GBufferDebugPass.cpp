@@ -306,18 +306,17 @@ void GBufferDebugPass::ensureProgram(shader::ShaderResourcePool& pool)
     static const char* s_acquiredCacheKey = nullptr;
     if (s_acquiredCacheKey != kGBufferDebugCacheKey) {
         _program.reset();
-        _programAcquireFailed = false;
+        _programAcquireFailed.reset();
         s_acquiredCacheKey = kGBufferDebugCacheKey;
     }
 
-    if (_program.isValid() || _programAcquireFailed) {
+    if (_program.isValid() || _programAcquireFailed.blocked(pool)) {
         return;
     }
 
-    ayt::shader::ShaderResource acquired =
-        pool.acquire(kGBufferDebugPhoskiaSource, kGBufferDebugCacheKey);
+    OwnedProgram acquired(acquireProgramOwner(pool, [&] { return pool.acquire(kGBufferDebugPhoskiaSource, kGBufferDebugCacheKey); }));
     if (!acquired.isValid()) {
-        _programAcquireFailed = true;
+        _programAcquireFailed.record(pool);
         std::fprintf(stderr,
                      "[GBufferDebugPass] Phoskia acquire failed; debug overlay skipped\n");
         for (const std::string& err : pool.lastCompileErrors()) {
@@ -325,7 +324,7 @@ void GBufferDebugPass::ensureProgram(shader::ShaderResourcePool& pool)
         }
         return;
     }
-    _program       = acquired;
+    _program = std::move(acquired);
     _uDebugChannel = _program.getUniformBinding("debugChannel");
     _tAlbedo       = _program.getTextureBinding("albedo");
     _tNormal       = _program.getTextureBinding("normal");
@@ -355,7 +354,7 @@ void GBufferDebugPass::destroyResources(BGFXAdapter& adapter)
     _tMaterial       = ayt::shader::InvalidBinding;
     _tDepth          = ayt::shader::InvalidBinding;
     _tAuxiliary      = ayt::shader::InvalidBinding;
-    _programAcquireFailed = false;
+    _programAcquireFailed.reset();
 }
 
 } // namespace ayt::render::detail

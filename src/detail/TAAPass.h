@@ -1,5 +1,7 @@
 #pragma once
 
+#include "detail/OwnedProgram.h"
+
 #include "detail/FullscreenPassGeometry.h"
 #include "detail/PassExecContext.h"
 #include "detail/RenderPass.h"
@@ -48,7 +50,12 @@ public:
     static constexpr float kStaticHistoryWeight = 0.92f;
     static constexpr float kMovingHistoryWeight = 0.65f;
     static constexpr float kNeighborhoodExpansion = 0.025f;
-    static constexpr float kHistoryDepthTolerance = 0.0025f;
+    // D24 raster quantization plus ordinary float32 depth arithmetic floor.
+    // This is not a bound for arbitrary large-world matrix cancellation.
+    static constexpr float kHistoryDepthTolerance = 4.0f / 16777215.0f;
+    // Two binary16 samples, allowing a full ULP per store (including truncation).
+    // Convert a raw-value 2^-10 error bound to a stored-value relative bound.
+    static constexpr float kHistoryDepthRelativeTolerance = 2.0f / 1023.0f;
 
     std::string_view name() const override { return "TAA"; }
     uint32_t execute(PassExecContext& ctx) override;
@@ -99,7 +106,7 @@ private:
                          const ayt::math::FVector3& cameraPosition) const noexcept;
 
     FullscreenPassGeometry _geometry;
-    ayt::shader::ShaderResource _program;
+    OwnedProgram _program;
     ayt::shader::BindingId _tCurrentColor = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _tHistoryColor = ayt::shader::InvalidBinding;
     ayt::shader::BindingId _tWorldPosition = ayt::shader::InvalidBinding;

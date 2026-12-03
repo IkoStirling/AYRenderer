@@ -22,7 +22,7 @@ inline std::string makePerformanceTransparentSource(){
     const auto opticalEnd=kPerformanceSurfaceSource.find("  let toEye=performanceEye.xyz-position.xyz",opticalAt);
     const auto directAt=source.find("        // Light 0");const auto directEnd=source.find("        let flatAmbient",directAt);
     if(opticalAt==std::string::npos||opticalEnd==std::string::npos||directAt==source.npos||directEnd==source.npos)return {};
-    const std::string kernel="        let position=vec4(worldPos,0.0)\n"+kPerformanceSurfaceSource.substr(opticalAt,opticalEnd-opticalAt)+R"(
+    const std::string kernel="        let position=vec4(worldPos,0.0)\n        let receiveSurfaceShadows=true\n"+kPerformanceSurfaceSource.substr(opticalAt,opticalEnd-opticalAt)+R"(
         let perfView=normalize(performanceEye.xyz-worldPos)
         let perfHalfRaw=perfView+L
         let perfHalf=perfHalfRaw/max(length(perfHalfRaw),0.00001)

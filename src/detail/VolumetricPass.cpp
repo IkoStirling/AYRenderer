@@ -29,7 +29,7 @@ uint32_t VolumetricPass::execute(PassExecContext& ctx) {
  auto inverse=(ctx.frame.projection*ctx.frame.view).inverse();
  for(int i=0;i<16;++i)if(!std::isfinite(inverse.ptr()[i]))return 0;
  if(!_geometry.ensure(adapter))return 0;
- if(!_program.isValid())_program=ctx.pool.acquire(kVolumetricPhoskiaSource,kVolumetricCacheKey);
+ if(!_program.isValid())_program = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kVolumetricPhoskiaSource,kVolumetricCacheKey); });
  if(!_program.isValid())return 0;
  bool bindings=true;
  auto tex=[&](const char* n,bgfx::TextureHandle h){auto b=_program.getTextureBinding(n);bindings&=b!=shader::InvalidBinding;if(b!=shader::InvalidBinding)_program.setTexture(_program.getTextureStage(b),b,toShaderTexture(h));};
@@ -104,7 +104,7 @@ uint32_t VolumetricPass::finishIntegration(PassExecContext& ctx,bgfx::FrameBuffe
  const auto target=ctx.frameGraph->resolve(FgResourceId::VolumetricColor);
  const auto output=adapter.getFboAttachment(target,0),low=adapter.getFboAttachment(integration,0);
  if(!BGFXAdapter::isValid(output)||!BGFXAdapter::isValid(low)||output.idx==low.idx||output.idx==input.idx)return 0;
- if(!_reconstruction.isValid())_reconstruction=ctx.pool.acquire(kVolumeReconstructionSource,kVolumeReconstructionKey);
+ if(!_reconstruction.isValid())_reconstruction = acquireProgramOwner(ctx.pool, [&] { return ctx.pool.acquire(kVolumeReconstructionSource,kVolumeReconstructionKey); });
  if(!_reconstruction.isValid())return 0;
  bool valid=true;
  const auto u=[&](const char* n,const void* data,uint32_t size){const auto b=_reconstruction.getUniformBinding(n);valid&=b!=shader::InvalidBinding;if(b!=shader::InvalidBinding)_reconstruction.setUniform(b,data,size);};

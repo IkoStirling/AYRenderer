@@ -644,8 +644,8 @@ inline constexpr uint8_t kTransparentDeferredViewId = 9;
 // deferred path. The editor / composite stack expects a black
 // backdrop for the lighting output (0x000000ff = transparent black;
 // the alpha byte is preserved by bgfx's packed 0xAABBGGRR layout)
-// and a fully-zero GBuffer RT3 (the explicit geometry-coverage
-// channel starts at 0 and every successful GBuffer draw writes 1).
+// and a fully-zero GBuffer RT3. Its alpha is zero for empty pixels,
+// 0.75 for geometry that ignores shadows, and 1 for ordinary geometry.
 // Centralizing these values here prevents bit-drift if a future
 // "match editor background" cut picks a non-black color.
 inline constexpr uint32_t kLightingClearRgba = 0x000000ffu;
