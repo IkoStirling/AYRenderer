@@ -1,6 +1,6 @@
 #pragma once
 namespace ayt::render {
-inline constexpr char kSsrCacheKey[] = "ssr_v7_continuous_distance_fade";
+inline constexpr char kSsrCacheKey[] = "ssr_v8_orthographic_and_indirect";
 inline constexpr char kSsrPhoskiaSource[] = R"PHOSKIA(
 material ScreenSpaceReflection {
     texture2d sceneColor
@@ -38,7 +38,17 @@ material ScreenSpaceReflection {
         let result = raw
         if (traceParams.x > 0.0 && surface.a >= 0.5 && model < 0.5 && nr.a < materialParams.y) {
         let N = normalize(nr.xyz * 2.0 - vec3(1.0))
-        let V = normalize(cameraPosition.xyz - wp.xyz)
+        let toCamera = cameraPosition.xyz - wp.xyz
+        let projectionW = (ssrProjectionMatrix * vec4(0.0, 0.0, 1.0, 0.0)).w
+        if (abs(projectionW) < 0.00001) {
+            // An orthographic camera has parallel sight lines. The view-space
+            // +Z axis expressed in world space is the XYZ part of the view Z row.
+            let viewZx = (ssrViewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).z
+            let viewZy = (ssrViewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).z
+            let viewZz = (ssrViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).z
+            toCamera = -vec3(viewZx, viewZy, viewZz)
+        }
+        let V = normalize(toCamera)
         let R = reflect(V * -1.0, N)
         let origin = (ssrViewMatrix * vec4(wp.xyz + N * traceParams.z, 1.0)).xyz
         let direction = normalize((ssrViewMatrix * vec4(R, 0.0)).xyz)
@@ -172,7 +182,8 @@ material ScreenSpaceReflection {
                     let bounce_delta = bounce_ray.z - bounce_sceneZ
                     // Bracket crossings only, with a finite thickness. Never accept
                     // a bounce_ray already behind the first sampled surface or a sky texel.
-                    if (bounce_hitCoverage > 0.5 && bounce_previousDelta < 0.0 && bounce_delta >= 0.0 && bounce_delta < indirectParams.z + abs(bounce_direction.z) * bounce_stride) {
+                    let bounce_forwardSurface = bounce_hitCoverage > 0.5 && (bounce_sceneZ - bounce_origin.z) * bounce_direction.z >= 0.0
+                    if (bounce_forwardSurface && bounce_previousDelta < 0.0 && bounce_delta >= 0.0 && bounce_delta < indirectParams.z + abs(bounce_direction.z) * bounce_stride) {
                         let bounce_low = max(float(bounce_i) * bounce_stride, 0.0)
                         let bounce_high = float(bounce_i + 1) * bounce_stride
                         let bounce_refinedUv = bounce_hitUv
@@ -184,12 +195,16 @@ material ScreenSpaceReflection {
                             bounce_refinedUv = vec2(bounce_q.x * 0.5 + 0.5, 0.5 - bounce_q.y * 0.5)
                             let bounce_refinedWorld = sampleLod(worldPosition, bounce_refinedUv, 0.0).xyz
                             let bounce_refinedZ = (ssrViewMatrix * vec4(bounce_refinedWorld, 1.0)).z
-                            if (bounce_refinedRay.z >= bounce_refinedZ) { bounce_high = bounce_mid } else { bounce_low = bounce_mid }
+                            let bounce_refinedCoverage = sampleLod(geometryCoverage, bounce_refinedUv, 0.0).a
+                            if (bounce_refinedCoverage > 0.5 && (bounce_refinedZ - bounce_origin.z) * bounce_direction.z >= 0.0 && bounce_refinedRay.z >= bounce_refinedZ) { bounce_high = bounce_mid } else { bounce_low = bounce_mid }
                         }
+                        let bounce_finalRay = bounce_origin + bounce_direction * bounce_high
+                        let bounce_finalClip = ssrProjectionMatrix * vec4(bounce_finalRay, 1.0)
+                        let bounce_finalNdc = bounce_finalClip.xy / max(bounce_finalClip.w, 0.0001)
+                        bounce_refinedUv = vec2(bounce_finalNdc.x * 0.5 + 0.5, 0.5 - bounce_finalNdc.y * 0.5)
                         let bounce_hitNormal = normalize(sampleLod(normalRoughness, bounce_refinedUv, 0.0).xyz * 2.0 - vec3(1.0))
                         let bounce_finalWorld = sampleLod(worldPosition, bounce_refinedUv, 0.0).xyz
                         let bounce_finalCoverage = sampleLod(geometryCoverage, bounce_refinedUv, 0.0).a
-                        let bounce_finalRay = bounce_origin + bounce_direction * bounce_high
                         let bounce_finalZ = (ssrViewMatrix * vec4(bounce_finalWorld, 1.0)).z
                         let bounce_validHit = step(0.5, bounce_finalCoverage)
                                      * (1.0 - step(indirectParams.z, abs(bounce_finalRay.z - bounce_finalZ)))
@@ -197,14 +212,15 @@ material ScreenSpaceReflection {
                         let bounce_border = min(min(bounce_refinedUv.x, 1.0 - bounce_refinedUv.x), min(bounce_refinedUv.y, 1.0 - bounce_refinedUv.y))
                         let bounce_facing = smoothstep(0.0, 0.2, dot(bounce_hitNormal, bounceDirection * -1.0))
                         bounce_confidence = smoothstep(0.0, 0.08, bounce_border) * bounce_facing * bounce_validHit
-                                   * (1.0 - float(bounce_i + 1) / indirectParams.w)
+                                   * max(1.0 - bounce_high / indirectParams.y, 0.0)
 
                         bounce_hitColor = sampleLod(sceneColor, bounce_refinedUv, 0.0).rgb
                         // A rejected self hit must not terminate the bounce_ray before
                         // it reaches a different receiver farther along the screen.
                         bounce_found = bounce_validHit
                     }
-                    bounce_previousDelta = bounce_delta
+                    bounce_previousDelta = -indirectParams.z
+                    if (bounce_forwardSurface) { bounce_previousDelta = bounce_delta }
                 } else { bounce_found = 1.0 }
             }
         }

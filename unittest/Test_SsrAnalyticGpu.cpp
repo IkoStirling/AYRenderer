@@ -30,7 +30,6 @@ using SsrPixel = std::array<float,4>;
 struct SsrAnalyticFixture {
     static constexpr uint16_t size = 64;
     static constexpr uint16_t sourceX = 32, sourceY = 32;
-    static constexpr size_t sourceIndex = size_t(sourceY)*size+sourceX;
     HWND window = nullptr;
     BGFXAdapter adapter;
     ayt::shader::ShaderResourcePool pool;
@@ -101,7 +100,9 @@ struct SsrAnalyticFixture {
 
 // Distinct planes and colors provide a geometric oracle independent of the
 // production loop/refinement count. All source coordinates are true projected
-// texel-center positions for a 60-degree perspective camera at the origin.
+// texel-center positions for the selected camera projection.
+constexpr float kOrthoExtent = 8.f;
+enum class SsrCamera { Perspective, Orthographic, RotatedOrthographic };
 enum class SsrPlaneMode { Solid, Sky, ForegroundFrame, ColumnColors, ForegroundStrip, UvColors };
 struct SsrPlaneCase {
     const char* name;
@@ -109,6 +110,7 @@ struct SsrPlaneCase {
     uint8_t steps;
     bool expectedHit;
     SsrPlaneMode mode=SsrPlaneMode::Solid;
+    SsrCamera camera=SsrCamera::Perspective;
 };
 struct SsrAnalyticHit { float distance,u,v;uint16_t x,y; };
 SsrAnalyticHit planeOracle(const SsrPlaneCase& c,const FVector3& source,
@@ -116,9 +118,9 @@ SsrAnalyticHit planeOracle(const SsrPlaneCase& c,const FVector3& source,
     const auto origin=source+normal*c.thickness;
     const float distance=(c.z-origin.z)/direction.z;
     const auto point=origin+direction*distance;
-    const float halfFov=std::tan(radians(30.f));
-    const float u=.5f+.5f*point.x/(point.z*halfFov);
-    const float v=.5f-.5f*point.y/(point.z*halfFov);
+    const float extent=c.camera==SsrCamera::Perspective?point.z*std::tan(radians(30.f)):kOrthoExtent;
+    const float u=.5f+.5f*point.x/extent;
+    const float v=.5f-.5f*point.y/extent;
     return {distance,u,v,uint16_t(u*SsrAnalyticFixture::size),uint16_t(v*SsrAnalyticFixture::size)};
 }
 
@@ -141,13 +143,28 @@ void runPlaneCases(const std::vector<SsrPlaneCase>& cases,
     CHECK(bgfx::isValid(cube));if(!bgfx::isValid(cube))return;f.textures.push_back(cube);
     constexpr uint16_t size=SsrAnalyticFixture::size;
     const float halfFov=std::tan(radians(30.f));
-    const FVector3 source{2*halfFov/size,-2*halfFov/size,2};
-    const FVector3 direction{.3f,0,std::sqrt(.91f)};
-    const auto incident=source/source.length();
-    const auto delta=direction-incident;
-    const auto normal=delta/delta.length(); // reflect(incident, normal) == direction.
     const SsrPixel raw{.125f,.25f,.5f,1};
     for(const auto& c:cases) {
+        const bool ortho=c.camera!=SsrCamera::Perspective;
+        const bool rotated=c.camera==SsrCamera::RotatedOrthographic;
+        const uint16_t sourceX=ortho?18:SsrAnalyticFixture::sourceX;
+        const size_t sourceIndex=size_t(SsrAnalyticFixture::sourceY)*size+sourceX;
+        const float sourceExtent=ortho?kOrthoExtent:2*halfFov;
+        const FVector3 source{((sourceX+.5f)*2/size-1)*sourceExtent,-sourceExtent/size,2};
+        const FVector3 direction=ortho?FVector3{.45f,0,std::sqrt(1.f-.45f*.45f)}
+            :FVector3{.3f,0,std::sqrt(.91f)};
+        const auto incident=ortho?FVector3{0,0,1}:source/source.length();
+        const auto delta=direction-incident;
+        const auto normal=delta/delta.length(); // reflect(incident, normal) == direction.
+        const FVector3 eye=rotated?FVector3{100,-20,12}:FVector3{0,0,0};
+        // The rotated camera faces +X with local right along -Z. Construct
+        // world-space GBuffer measurements with the independent basis.
+        const auto toWorldDirection=[&](FVector3 value) {
+            return rotated?FVector3{value.z,value.y,-value.x}:value;
+        };
+        const auto view=lh::lookAt(eye,eye+toWorldDirection({0,0,1}),{0,1,0});
+        const auto projection=ortho?lh::ortho(-kOrthoExtent,kOrthoExtent,-kOrthoExtent,kOrthoExtent,.1f,250)
+            :lh::perspective(radians(60.f),1,.1f,250);
         const auto hit=planeOracle(c,source,normal,direction);
         // Intersection distance is independent of the production marching and
         // refinement loop. All new probes keep roughness, facing and border
@@ -166,17 +183,22 @@ void runPlaneCases(const std::vector<SsrPlaneCase>& cases,
             float z=c.mode==SsrPlaneMode::ForegroundFrame?1.f:c.z;
             if(c.mode==SsrPlaneMode::ForegroundStrip&&x==39)z=1;
             const float u=(x+.5f)/size,v=(y+.5f)/size;
-            positions[i]={(u*2-1)*z*halfFov,(1-v*2)*z*halfFov,z,1};
-            normals[i]={.5f,.5f,0,.05f};
+            const float extent=ortho?kOrthoExtent:z*halfFov;
+            const auto world=eye+toWorldDirection({(u*2-1)*extent,(1-v*2)*extent,z});
+            const auto receiver=toWorldDirection({0,0,-1});
+            positions[i]={world.x,world.y,world.z,1};
+            normals[i]={receiver.x*.5f+.5f,receiver.y*.5f+.5f,receiver.z*.5f+.5f,.05f};
             if(c.mode==SsrPlaneMode::Sky){positions[i]={0,0,0,0};coverage[i]={0,0,0,0};}
             if(c.mode==SsrPlaneMode::ColumnColors||c.mode==SsrPlaneMode::ForegroundStrip)
                 colors[i]=x==40?SsrPixel{0,2,0,1}:x==39?SsrPixel{2,0,0,1}:SsrPixel{0,0,2,1};
             if(c.mode==SsrPlaneMode::UvColors)
                 colors[i]={(x+1.f)/size,(y+1.f)/size,.125f,1};
         }
-        positions[f.sourceIndex]={source.x,source.y,source.z,1};
-        normals[f.sourceIndex]={normal.x*.5f+.5f,normal.y*.5f+.5f,normal.z*.5f+.5f,.05f};
-        coverage[f.sourceIndex]={0,0,0,1};colors[f.sourceIndex]=raw;
+        const auto worldSource=eye+toWorldDirection(source);
+        const auto worldNormal=toWorldDirection(normal);
+        positions[sourceIndex]={worldSource.x,worldSource.y,worldSource.z,1};
+        normals[sourceIndex]={worldNormal.x*.5f+.5f,worldNormal.y*.5f+.5f,worldNormal.z*.5f+.5f,.05f};
+        coverage[sourceIndex]={0,0,0,1};colors[sourceIndex]=raw;
         const SsrPixel hitColor=colors[size_t(hit.y)*size+hit.x];
         const auto world=f.grid(positions),normalTexture=f.grid(normals),surface=f.grid(coverage),scene=f.grid(colors);
         float confidenceMeasured=-1.f;
@@ -194,17 +216,17 @@ void runPlaneCases(const std::vector<SsrPlaneCase>& cases,
             texture("worldPosition",world);texture("normalRoughness",normalTexture);
             texture("geometryCoverage",surface);texture("sceneColor",scene);texture("albedoMetallic",albedo);
             texture("brdfLut",lut);texture("ssaoTexture",noAo);texture("prefilteredSpecularCube",cube);
-            float view[16],projection[16];toBgfxColumnMajor(Float4x4::identity(),view);
-            toBgfxColumnMajor(lh::perspective(radians(60.f),1,.1f,250),projection);
-            program.setUniform(program.getUniformBinding("ssrViewMatrix"),view,64);
-            program.setUniform(program.getUniformBinding("ssrProjectionMatrix"),projection,64);
-            uniform("cameraPosition",{0,0,0,0});uniform("traceParams",{1,c.maxDistance,c.thickness,float(c.steps)});
+            float viewData[16],projectionData[16];
+            toBgfxColumnMajor(view,viewData);toBgfxColumnMajor(projection,projectionData);
+            program.setUniform(program.getUniformBinding("ssrViewMatrix"),viewData,64);
+            program.setUniform(program.getUniformBinding("ssrProjectionMatrix"),projectionData,64);
+            uniform("cameraPosition",{eye.x,eye.y,eye.z,0});uniform("traceParams",{1,c.maxDistance,c.thickness,float(c.steps)});
             uniform("materialParams",{0,.6f,float(debug),0});uniform("iblParams",{0,0,0,0});
             uniform("ssaoParams",{0,1.f/size,1.f/size,0});uniform("indirectParams",{0,1,.1f,4});
             uniform("indirectSamples",{1,0,0,0});
             f.adapter.setStateDepthTestAlways();program.submit({0,0});
             if(!f.readColor())return;
-            const auto actual=f.readbackPixels[f.sourceIndex];SsrPixel expected{0,0,0,1};
+            const auto actual=f.readbackPixels[sourceIndex];SsrPixel expected{0,0,0,1};
             if(debug==1) {
                 confidenceMeasured=actual[0];
                 if(measuredConfidence)measuredConfidence->push_back(confidenceMeasured);
@@ -300,5 +322,144 @@ TEST_CASE(reflection_distance_fade_is_independent_of_steps_and_continuous_at_ste
     SKIP_TEST("Windows real-device test");
 #endif
 }
+TEST_CASE(orthographic_off_axis_reflection_follows_parallel_camera_rays) {
+#ifdef _WIN32
+    runPlaneCases({
+        {"off-axis-ortho",10.13f,30,.02f,32,true,SsrPlaneMode::UvColors,SsrCamera::Orthographic},
+        {"rotated-off-axis-ortho",10.13f,30,.02f,32,true,SsrPlaneMode::UvColors,SsrCamera::RotatedOrthographic}});
+#else
+    SKIP_TEST("Windows real-device test");
+#endif
+}
 TEST_SUITE_END
 } // namespace
+
+// Out-only append to Test_SsrAnalyticGpu.cpp; production source stays unchanged.
+namespace {
+#ifdef _WIN32
+enum class IndirectPlaneMode { Solid, Sky, ColumnColors, ForegroundStrip, EmptyStrip };
+struct IndirectPlaneCase { const char* name;float distance,thickness;IndirectPlaneMode mode; };
+void runIndirectPlaneCases(const std::vector<IndirectPlaneCase>& cases)
+{
+    const char* backend=std::getenv("AY_TAA_GPU_TEST");
+    if(!backend || (std::string(backend)!="d3d11" && std::string(backend)!="d3d12"))
+        SKIP_TEST("Explicit isolated D3D11/12 required");
+    SsrAnalyticFixture f;const bool initialized=f.initialize(backend);CHECK(initialized);if(!initialized)return;
+    const auto program=f.pool.acquire(kSsrPhoskiaSource,kSsrCacheKey);
+    CHECK(program.isValid());if(!program.isValid()){
+        for(const auto& error:f.pool.lastCompileErrors())std::cerr<<error<<'\n';return;
+    }
+    const auto albedo=f.constant({1,1,1,0}),lut=f.constant({0,0,0,0}),noAo=f.constant({0,0,0,0});
+    const std::array<uint8_t,24> black{};
+    const auto cube=bgfx::createTextureCube(1,false,1,bgfx::TextureFormat::RGBA8,0,bgfx::copy(black.data(),24));
+    CHECK(bgfx::isValid(cube));if(!bgfx::isValid(cube))return;f.textures.push_back(cube);
+    constexpr uint16_t size=SsrAnalyticFixture::size;
+    constexpr size_t sourceIndex=size_t(32)*size+32;
+    constexpr float maxDistance=8;constexpr uint8_t steps=4;
+    const float halfFov=std::tan(radians(30.f));
+    const FVector3 source{2*halfFov/size,-2*halfFov/size,2};
+    const FVector3 direction{.3f,0,std::sqrt(.91f)};
+    // For ONE cosine sample: radius=sqrt(.5), angle=0, so D=(T+N)/sqrt2.
+    // With reference +Y this analytic N gives exactly the chosen positive-Z D.
+    const FVector3 normal{(direction.x-direction.z)/std::sqrt(2.f),0,
+        (direction.x+direction.z)/std::sqrt(2.f)};
+    for(const auto& c:cases){
+        const auto origin=source+normal*c.thickness;
+        const float planeZ=origin.z+direction.z*c.distance;
+        const auto hit=origin+direction*c.distance;
+        const float hitU=.5f+.5f*hit.x/(hit.z*halfFov),hitV=.5f-.5f*hit.y/(hit.z*halfFov);
+        const uint16_t hitX=uint16_t(hitU*size),hitY=uint16_t(hitV*size);
+        CHECK(c.distance>0 && c.distance<maxDistance);
+        CHECK(hitU>.08f && hitU<.92f && hitV>.08f && hitV<.92f);
+        CHECK(hitX>SsrAnalyticFixture::sourceX+1);
+        if(c.mode==IndirectPlaneMode::ColumnColors)CHECK(hitX==39);
+        if(c.mode==IndirectPlaneMode::ForegroundStrip || c.mode==IndirectPlaneMode::EmptyStrip)CHECK(hitX==41);
+        std::vector<SsrPixel> positions(size_t(size)*size),normals(positions.size()),
+            coverage(positions.size(),{0,0,0,1}),colors(positions.size(),{2,.5f,.125f,1});
+        for(uint16_t y=0;y<size;++y)for(uint16_t x=0;x<size;++x){
+            const auto i=size_t(y)*size+x;const float u=(x+.5f)/size,v=(y+.5f)/size;
+            const bool stripe=x==40;
+            float z=planeZ;
+            if(c.mode==IndirectPlaneMode::ForegroundStrip && stripe)z=1;
+            positions[i]={(2*u-1)*z*halfFov,(1-2*v)*z*halfFov,z,1};
+            normals[i]={.5f,.5f,0,1}; // -Z faces the incoming positive-Z ray.
+            if(c.mode==IndirectPlaneMode::Sky || (c.mode==IndirectPlaneMode::EmptyStrip && stripe)){
+                coverage[i]={0,0,0,0};positions[i]={0,0,0,0};
+            }
+            if(c.mode==IndirectPlaneMode::ColumnColors)
+                colors[i]=x==hitX?SsrPixel{0,2,0,1}:SsrPixel{2,0,0,1};
+        }
+        positions[sourceIndex]={source.x,source.y,source.z,1};
+        normals[sourceIndex]={normal.x*.5f+.5f,.5f,normal.z*.5f+.5f,1};
+        coverage[sourceIndex]={0,0,0,1};colors[sourceIndex]={0,0,0,1};
+        const auto hitColor=colors[size_t(hitY)*size+hitX];
+        const auto world=f.grid(positions),normalTexture=f.grid(normals),surface=f.grid(coverage),scene=f.grid(colors);
+        configureFullscreenPassView(f.adapter,0,f.target,0,0,size,size);f.geometry.bind(f.adapter);
+        const auto texture=[&](const char* name,bgfx::TextureHandle t){
+            const auto b=program.getTextureBinding(name);CHECK(b!=ayt::shader::InvalidBinding);
+            if(b!=ayt::shader::InvalidBinding)program.setTexture(program.getTextureStage(b),b,toShaderTexture(t));
+        };
+        const auto uniform=[&](const char* name,SsrPixel value){
+            const auto b=program.getUniformBinding(name);CHECK(b!=ayt::shader::InvalidBinding);
+            if(b!=ayt::shader::InvalidBinding)program.setUniform(b,value.data(),16);
+        };
+        texture("worldPosition",world);texture("normalRoughness",normalTexture);texture("geometryCoverage",surface);
+        texture("sceneColor",scene);texture("albedoMetallic",albedo);texture("brdfLut",lut);
+        texture("ssaoTexture",noAo);texture("prefilteredSpecularCube",cube);
+        float view[16],projection[16];toBgfxColumnMajor(Float4x4::identity(),view);
+        toBgfxColumnMajor(lh::perspective(radians(60.f),1,.1f,250),projection);
+        program.setUniform(program.getUniformBinding("ssrViewMatrix"),view,64);
+        program.setUniform(program.getUniformBinding("ssrProjectionMatrix"),projection,64);
+        uniform("cameraPosition",{0,0,0,0});uniform("traceParams",{0,8,.2f,4}); // Specular OFF.
+        uniform("materialParams",{0,.6f,0,0});uniform("iblParams",{0,0,0,0});
+        uniform("ssaoParams",{0,1.f/size,1.f/size,0});uniform("indirectSamples",{1,0,0,0});
+        uniform("indirectParams",{1,maxDistance,c.thickness,float(steps)});
+        f.adapter.setStateDepthTestAlways();program.submit({0,0});if(!f.readColor())return;
+        const auto actual=f.readbackPixels[sourceIndex];
+        const bool visible=c.mode!=IndirectPlaneMode::Sky;
+        const float fade=visible?1-c.distance/maxDistance:0;
+        // A valid same-plane high must satisfy |deltaZ|<thickness. This gives
+        // an independent geometric one-sided radiance interval; it does NOT
+        // replay the production coarse step or refinement count in the oracle.
+        const float fadeBound=visible?c.thickness/std::abs(direction.z)/maxDistance:0;
+        std::cerr<<"[Indirect analytic] "<<backend<<' '<<c.name<<" t="<<c.distance<<" planeZ="<<planeZ
+            <<" hit="<<hitX<<','<<hitY<<" uv="<<hitU<<','<<hitV<<" fade="<<fade
+            <<" actual="<<actual[0]<<','<<actual[1]<<','<<actual[2]<<','<<actual[3]<<'\n';
+        for(size_t channel=0;channel<3;++channel){
+            const float expected=hitColor[channel]*.96f*fade;
+            const float interval=hitColor[channel]*.96f*fadeBound;
+            CHECK(std::isfinite(actual[channel]));
+            CHECK(actual[channel]<=expected+.0005f);
+            CHECK(actual[channel]>=expected-interval-.0005f);
+        }
+        CHECK_FLOAT_EQ(actual[3],1.f,.0005f);
+    }
+}
+#endif
+}
+TEST_SUITE(AYRenderer_IndirectAnalyticGpu)
+TEST_CASE(single_ray_distance_weight_preserves_the_last_coarse_interval){
+#ifdef _WIN32
+    runIndirectPlaneCases({{"last-bin-hit",7.13f,.2f,IndirectPlaneMode::Solid},
+        {"interior-hit",3.13f,.2f,IndirectPlaneMode::Solid},
+        {"empty-sky-control",7.13f,.2f,IndirectPlaneMode::Sky}});
+#else
+    SKIP_TEST("Windows real-device test");
+#endif
+}
+TEST_CASE(single_ray_color_uses_the_valid_refined_endpoint){
+#ifdef _WIN32
+    runIndirectPlaneCases({{"high-endpoint-color",1.98f,.2f,IndirectPlaneMode::ColumnColors}});
+#else
+    SKIP_TEST("Windows real-device test");
+#endif
+}
+TEST_CASE(single_ray_invalid_midpoints_do_not_replace_the_valid_receiver){
+#ifdef _WIN32
+    runIndirectPlaneCases({{"foreground-midpoint",2.6f,.1f,IndirectPlaneMode::ForegroundStrip},
+        {"uncovered-midpoint",2.6f,.1f,IndirectPlaneMode::EmptyStrip}});
+#else
+    SKIP_TEST("Windows real-device test");
+#endif
+}
+TEST_SUITE_END
