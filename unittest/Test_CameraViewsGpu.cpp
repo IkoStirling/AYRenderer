@@ -1,6 +1,10 @@
 #if defined(_WIN32) && !defined(NOMINMAX)
 #define NOMINMAX
 #endif
+#include "detail/TextureImageLoader.h"
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <AYRenderer.h>
 #include <AYRenderer/EmissivePointCloud.h>
 #include <AYRenderer/FixtureEmitters.h>
@@ -13,6 +17,9 @@
 #include <AYTest.h>
 #include "detail/BGFXAdapter.h"
 #include "detail/CameraViewsTestAccess.h"
+#include "detail/RenderViewOrder.h"
+#include <memory>
+#include <stdexcept>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -767,6 +774,555 @@ TEST_CASE(grouped_housings_instance_without_changing_opaque_pixels) {
  CHECK(energy>500);CHECK(baseline.instancedDrawCalls==0);CHECK(optimized.instancedDrawCalls>=3);CHECK(optimized.instancedObjects>=96);CHECK(optimized.backendDrawCalls<baseline.backendDrawCalls/2);CHECK(difference<energy*.02+30);
 #else
  SKIP_TEST("Windows device fixture required");
+#endif
+}
+TEST_SUITE_END
+
+TEST_SUITE(FroxelContinuityGpu)
+TEST_CASE(first_transition_frame_preserves_current_dark_and_rejects_camera_cuts)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_EMITTER_GPU_TEST");
+    if(!backend || !*backend)SKIP_TEST("Requires isolated AY_EMITTER_GPU_TEST=d3d11/d3d12");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose an actual D3D backend explicitly");
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    constexpr size_t frameCount=13,runCount=2;
+    struct Slot {
+        bgfx::TextureHandle staging=BGFX_INVALID_HANDLE;
+        std::array<uint8_t,64*64*4> pixels{};
+        VolumetricFrameStats volume;
+        uint32_t submitted=0,ready=0,volumeDraws=0;
+    };
+    struct ContinuousFixture {
+        // Destruction order is intentional: host shuts down the GPU before
+        // the arrays become invalid, including a readback-timeout exception.
+        std::array<Slot,frameCount*runCount> slots;
+        FixtureEmitterGpuFixture host;
+        ~ContinuousFixture(){
+            if(host.renderer.isInitialized())
+                for(auto& slot:slots)if(bgfx::isValid(slot.staging))bgfx::destroy(slot.staging);
+        }
+    };
+    auto storage=std::make_unique<ContinuousFixture>();
+    auto& f=*storage;
+    const bool initialized=f.host.initialize(backend);CHECK(initialized);if(!initialized)return;
+    auto& renderer=f.host.renderer;
+    auto* adapter=CameraViewsTestAccess::adapter(renderer);CHECK(adapter!=nullptr);if(!adapter)return;
+    if(bgfx::getRendererType()!=(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11))
+        throw std::runtime_error("Froxel continuity fixture backend mismatch");
+    if(!(bgfx::getCaps()->formats[bgfx::TextureFormat::RGBA32F]&BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER))
+        throw std::runtime_error("Froxel continuity requires the actual RGBA32F path");
+    // Capture after the main chain. This host does not submit HUD or UI at view 255.
+    constexpr bgfx::ViewId fixtureCopyView=255;
+    renderer.setDebugOverlayEnabled(false);renderer.setDebugOverlaySuppressed(true);
+    const auto readRank=std::find(kRenderViewRemap.begin(),kRenderViewRemap.end(),fixtureCopyView);
+    CHECK(readRank==kRenderViewRemap.end()-1);
+    for(const auto& mainView:kOrderedRenderViews)
+        CHECK(std::find(kRenderViewRemap.begin(),kRenderViewRemap.end(),mainView.view)<readRank);
+    for(auto& slot:f.slots){
+        slot.pixels.fill(0xcd);
+        slot.staging=bgfx::createTexture2D(64,64,false,1,bgfx::TextureFormat::RGBA8,
+            BGFX_TEXTURE_READ_BACK|BGFX_TEXTURE_BLIT_DST);
+        CHECK(bgfx::isValid(slot.staging));
+        if(!bgfx::isValid(slot.staging))throw std::runtime_error("Froxel continuity staging allocation failed");
+    }
+    renderer.setPostProcessGamma(1);renderer.setPostProcessExposure(1);
+    renderer.setAutoExposureEnabled(false);renderer.setPostProcessBloomStrength(0);
+    renderer.setMaterialColor(f.host.black,"baseColor",1,1,1,1);
+    RenderScene scene;
+    scene.add(f.host.cube,f.host.black,ayt::math::scale(1.f,1.f,.1f));
+    VolumetricSettings fog;
+    fog.enabled=true;fog.froxel=true;fog.froxelTileSize=4;fog.froxelSlices=32;
+    fog.froxelMaxCells=65536;fog.maxDistance=10;fog.density=.1f;fog.scattering=1;
+    fog.anisotropy=0;fog.debugView=2;fog.noiseStrength=0;fog.noiseTime=0;
+    fog.froxelHistoryWeight=.85f;
+    PerformanceLight lamp;
+    lamp.id=1;lamp.light=Light::spot({-.5f,0,-2},{0,0,1},10,4,.95f,.8f,{1,0,0});
+    lamp.apertureRadius=.1f;
+    // 0 cold, 1/2 stationary, 3 small translation, 4 threshold cut, 5 stable,
+    // 6 explicit camera cut at unchanged pose, 7 return cut, 8 stable,
+    // 9 explicit volume reset at unchanged pose, 10 stable, 11 off, 12 on.
+    const std::array<float,frameCount> cameraX={0,0,0,.1f,5.1f,5.1f,5.1f,0,0,0,0,0,0};
+    const std::array<bool,frameCount> expectedReuse={false,true,true,true,false,true,false,false,true,false,true,true,true};
+    const std::array<const char*,frameCount> label={"cold","none1","none2","small-move","threshold-cut",
+        "cut-stable","notify-cut","return-cut","return-stable","explicit-reset","reset-stable","first-off","first-on"};
+    // initialize() can advance bgfx internally before the adapter's first
+    // recorded frame. Normalize that counter without rendering a scene or
+    // priming the volume/history; frame 0 still tests the first activation.
+    renderer.endFrame();
+    for(size_t run=0;run<runCount;++run){
+        fog.froxelHistory=run!=0;
+        renderer.resetVolumetricHistory();
+        for(size_t frame=0;frame<frameCount;++frame){
+            renderer.setVolumetricSettings(fog);
+            lamp.light.intensity=frame==11?0.f:4.f;
+            const bool lightsReady=renderer.setPerformanceLights({&lamp,1});CHECK(lightsReady);
+            if(!lightsReady)throw std::runtime_error("Froxel continuity light packet rejected");
+            renderer.setMainCameraLookAtPerspective({cameraX[frame],0,-3},{cameraX[frame],0,0},{0,1,0},50,1,.1f,100);
+            if(frame==6)renderer.notifyCameraCut();
+            if(frame==9)renderer.resetVolumetricHistory();
+            auto& slot=f.slots[run*frameCount+frame];
+            slot.submitted=adapter->gpuFrameCounter();
+            if(frame)CHECK(slot.submitted==f.slots[run*frameCount+frame-1].submitted+1);
+            renderer.beginFrame({0,0,0,1});renderer.render(scene);
+            slot.volume=renderer.getFrameStats().volumetric;
+            slot.volumeDraws=renderer.performanceLightStats().volumeDraws;
+            const bgfx::TextureHandle color{CameraViewsTestAccess::finalColor(renderer)};
+            CHECK(bgfx::isValid(color));
+            if(!bgfx::isValid(color))throw std::runtime_error("Froxel continuity has no current output");
+            bgfx::blit(fixtureCopyView,slot.staging,0,0,color);
+            renderer.endFrame();
+            // No extra frame or readback wait is allowed inside the sequence.
+        }
+    }
+    // Each staging texture owns exactly one immutable frame snapshot. Match
+    // Renderer::advanceCameraReadbacks: request CPU read only in a later bgfx
+    // frame than the blit, then consume only after the reported ready frame.
+    // No read command or wait changes the 26-frame sequence above.
+    uint32_t latestReady=0;
+    for(auto& slot:f.slots){
+        if(adapter->gpuFrameCounter()<=slot.submitted)
+            throw std::runtime_error("Froxel continuity staging copy was not submitted");
+        slot.ready=bgfx::readTexture(slot.staging,slot.pixels.data());
+        if(slot.ready==UINT32_MAX)
+            throw std::runtime_error("Froxel continuity read request failed");
+        latestReady=std::max(latestReady,slot.ready);
+    }
+    for(int i=0;i<120 && adapter->gpuFrameCounter()<=latestReady;++i)renderer.endFrame();
+    if(adapter->gpuFrameCounter()<=latestReady){
+        CHECK(false);
+        throw std::runtime_error("Froxel continuity GPU readback timed out");
+    }
+    const auto energy=[](const auto& pixels){
+        uint64_t sum=0;for(size_t p=0;p<pixels.size();p+=4)sum+=pixels[p];return sum;
+    };
+    for(size_t frame=0;frame<frameCount;++frame){
+        const auto& baseline=f.slots[frame];const auto& temporal=f.slots[frameCount+frame];
+        for(const auto* slot:{&baseline,&temporal}){
+            CHECK(slot->volume.froxel);CHECK(slot->volume.depthSlices==32);
+            CHECK(slot->volume.integrationWidth==16);CHECK(slot->volume.integrationHeight==16);
+            CHECK(slot->volume.froxelCells==8192u);
+        }
+        CHECK(!baseline.volume.historyUsed);
+        CHECK(temporal.volume.historyUsed==expectedReuse[frame]);
+        unsigned maxDifference=0;uint64_t sumDifference=0;
+        for(size_t p=0;p<baseline.pixels.size();p+=4)for(size_t c=0;c<3;++c){
+            const auto error=unsigned(std::abs(int(baseline.pixels[p+c])-int(temporal.pixels[p+c])));
+            maxDifference=std::max(maxDifference,error);sumDifference+=error;
+        }
+        std::fprintf(stderr,"[Froxel continuity] frame=%zu label=%s history=%d cells=%u draws=%u energy=%llu reference=%llu maxDiff=%u sumDiff=%llu\n",
+            frame,label[frame],int(temporal.volume.historyUsed),temporal.volume.froxelCells,temporal.volumeDraws,
+            static_cast<unsigned long long>(energy(temporal.pixels)),static_cast<unsigned long long>(energy(baseline.pixels)),
+            maxDifference,static_cast<unsigned long long>(sumDifference));
+        if(!expectedReuse[frame] || frame==12)CHECK(maxDifference<=1u);
+        if(frame==1 || frame==2)CHECK(sumDifference<64u); // Existing identity bound.
+        if(frame==0 || frame==8 || frame==10 || frame==12){
+            CHECK(energy(baseline.pixels)>1000u);CHECK(energy(temporal.pixels)>1000u);
+        }
+        if(frame==11){
+            // Entire radiance is analytically zero on the FIRST off frame.
+            // Require the real froxel path above even when light draws are 0.
+            for(const auto* slot:{&baseline,&temporal}){
+                size_t nonzeroChannels=0;unsigned maximum=0;
+                for(size_t p=0;p<slot->pixels.size();p+=4)for(size_t c=0;c<3;++c){
+                    nonzeroChannels+=slot->pixels[p+c]!=0;
+                    maximum=std::max(maximum,unsigned(slot->pixels[p+c]));
+                }
+                std::fprintf(stderr,"[Froxel first-off] history=%d nonzeroChannels=%zu max=%u\n",
+                    int(slot->volume.historyUsed),nonzeroChannels,maximum);
+                CHECK(nonzeroChannels==0u); // Same exact zero oracle, bounded diagnostics.
+            }
+        }
+        // Small movement's visual delta is diagnostic only. A separate
+        // geometric atlas oracle is needed before imposing a quality bound.
+    }
+#else
+    SKIP_TEST("Windows D3D device required");
+#endif
+}
+TEST_SUITE_END
+
+TEST_SUITE(FinalLdrAgeGpu)
+TEST_CASE(consecutive_emissive_frames_compare_blit_views_and_production_screenshot)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_EMITTER_GPU_TEST");
+    const char* output=std::getenv("AY_FRAME_AGE_GPU_OUTPUT");
+    if(!backend || !output)SKIP_TEST("Requires explicit native backend and new frame-age evidence directory");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose AY_EMITTER_GPU_TEST=d3d11/d3d12");
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    constexpr uint16_t side=64;
+    struct Copy {
+        bgfx::TextureHandle staging=BGFX_INVALID_HANDLE;
+        std::array<uint8_t,side*side*4> pixels{};
+        uint32_t copyFrame=0,ready=UINT32_MAX;
+        uint16_t source=UINT16_MAX;
+    };
+    struct Storage {
+        std::array<Copy,4> copies; // Must survive host's explicit shutdown.
+        FixtureEmitterGpuFixture host;
+        ~Storage(){if(host.renderer.isInitialized())
+            for(auto& c:copies)if(bgfx::isValid(c.staging))bgfx::destroy(c.staging);}
+    };
+    const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
+    const std::filesystem::path folder=std::filesystem::u8path(output);
+    require(!std::filesystem::exists(folder),"Preserve prior frame-age evidence; output already exists");
+    std::filesystem::create_directories(folder);
+    std::ofstream manifest(folder/"frames.txt");require(bool(manifest),"Cannot write frame-age manifest");
+    manifest<<"backend="<<backend<<"\nsize=64x64 RGBA8\nwarm=B,B,B\nframe0=R frame1=G\n";
+    auto storage=std::make_unique<Storage>();auto& f=*storage;
+    require(f.host.initialize(backend),"Frame-age fixture initialization failed");
+    auto& r=f.host.renderer;auto* adapter=CameraViewsTestAccess::adapter(r);require(adapter,"Adapter unavailable");
+    require(bgfx::getRendererType()==(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11),"Requested backend not active");
+    // Reuse the same Deferred host as Froxel, with no temporal image effect,
+    // UI/HUD, light emission, or color mixing. Positive-density Froxel still
+    // executes its high-id views; attenuation preserves pure channel identity.
+    r.setDebugOverlayEnabled(false);r.setDebugOverlaySuppressed(true);
+    r.setShadowsEnabled(false);r.setTaaEnabled(false);r.setFxaaEnabled(false);r.setSmaaEnabled(false);
+    r.setPostProcessGamma(1);r.setPostProcessExposure(1);r.setAutoExposureEnabled(false);r.setPostProcessBloomStrength(0);
+    r.setMaterialColor(f.host.black,"baseColor",0,0,0,1);
+    RenderScene scene;scene.add(f.host.cube,f.host.black,ayt::math::scale(20.f,20.f,.1f));
+    VolumetricSettings fog;fog.enabled=true;fog.froxel=true;fog.froxelHistory=false;
+    fog.froxelTileSize=4;fog.froxelSlices=32;fog.froxelMaxCells=65536;
+    fog.density=.1f;fog.scattering=0;fog.maxDistance=10;fog.noiseStrength=0;fog.debugView=0;r.setVolumetricSettings(fog);
+    for(auto& copy:f.copies){
+        copy.pixels.fill(0xcd);copy.staging=bgfx::createTexture2D(side,side,false,1,bgfx::TextureFormat::RGBA8,
+            BGFX_TEXTURE_READ_BACK|BGFX_TEXTURE_BLIT_DST);
+        require(bgfx::isValid(copy.staging),"Frame-age staging allocation failed");
+    }
+    for(bgfx::ViewId view:{bgfx::ViewId(15),bgfx::ViewId(16),bgfx::ViewId(112),bgfx::ViewId(241),bgfx::ViewId(242),bgfx::ViewId(255)})
+        manifest<<"view="<<view<<" rank="<<std::distance(kRenderViewRemap.begin(),
+            std::find(kRenderViewRemap.begin(),kRenderViewRemap.end(),view))<<'\n';
+    r.setMaterialColor(f.host.black,"emissive",0,0,.6f,0);
+    for(int warm=0;warm<3;++warm){r.beginFrame({0,0,0,1});r.render(scene);r.endFrame();}
+    for(int frame=0;frame<2;++frame){
+        r.setMaterialColor(f.host.black,"emissive",frame==0?.6f:0,frame==1?.6f:0,0,0);
+        r.beginFrame({0,0,0,1});r.render(scene);
+        require(r.getFrameStats().volumetric.froxel,"Frame-age probe did not execute the high-id Froxel path");
+        const bgfx::TextureHandle source{CameraViewsTestAccess::finalColor(r)};
+        require(bgfx::isValid(source),"Current FinalLdrColor invalid");
+        for(int route=0;route<2;++route){
+            auto& copy=f.copies[frame*2+route];copy.source=source.idx;copy.copyFrame=adapter->gpuFrameCounter();
+            // Diagnostic-only use of 255 in this host without UI/HUD.
+            bgfx::blit(route==0?bgfx::ViewId(112):bgfx::ViewId(255),copy.staging,0,0,source);
+            manifest<<"frame="<<frame<<" route="<<(route==0?112:255)<<" copyFrame="<<copy.copyFrame
+                <<" source="<<copy.source<<" staging="<<copy.staging.idx<<'\n';
+        }
+        require(r.captureScreenshot((folder/(frame==0?"frame-0-R.png":"frame-1-G.png")).string()),
+            "Production screenshot request rejected");
+        r.endFrame(); // Exactly one submission; no waits between R and G.
+    }
+    uint32_t latest=0;
+    for(auto& copy:f.copies){
+        require(adapter->gpuFrameCounter()>copy.copyFrame,"Copy frame not submitted");
+        copy.ready=bgfx::readTexture(copy.staging,copy.pixels.data());
+        require(copy.ready!=UINT32_MAX,"Frame-age CPU read request failed");latest=std::max(latest,copy.ready);
+    }
+    for(int poll=0;poll<120 && adapter->gpuFrameCounter()<=latest;++poll)r.endFrame();
+    require(adapter->gpuFrameCounter()>latest,"Frame-age readback timeout");
+    for(int frame=0;frame<2;++frame)for(int route=0;route<2;++route){
+        const auto name="frame-"+std::to_string(frame)+(route==0?"-blit112.rgba8":"-blit255.rgba8");
+        const auto& copy=f.copies[frame*2+route];std::ofstream bytes(folder/name,std::ios::binary);
+        bytes.write(reinterpret_cast<const char*>(copy.pixels.data()),copy.pixels.size());
+        require(bool(bytes),"Could not preserve frame-age staging pixels");
+        manifest<<name<<" ready="<<copy.ready<<" consumedAt="<<adapter->gpuFrameCounter()<<'\n';
+    }
+    for(int poll=0;poll<120;++poll){
+        if(std::filesystem::exists(folder/"frame-0-R.png")&&std::filesystem::exists(folder/"frame-1-G.png"))break;
+        r.endFrame();
+    }
+    const auto colorLabel=[](const uint8_t* p){
+        for(int c=0;c<3;++c)if(p[c]>32 && p[c]>p[(c+1)%3]+16 && p[c]>p[(c+2)%3]+16)return "RGB"[c];
+        return '?';
+    };
+    const auto inspect=[&](const char* route,int frame,const uint8_t* pixels,uint32_t width,uint32_t height){
+        const auto center=(size_t(height/2)*width+width/2)*4;uint64_t sums[3]{};
+        for(size_t p=0;p<size_t(width)*height*4;p+=4)for(size_t c=0;c<3;++c)sums[c]+=pixels[p+c];
+        const char actual=colorLabel(pixels+center);
+        std::fprintf(stderr,"[Frame age] route=%s frame=%d expected=%c actual=%c center=%u,%u,%u,%u energy=%llu,%llu,%llu\n",
+            route,frame,"RG"[frame],actual,pixels[center],pixels[center+1],pixels[center+2],pixels[center+3],
+            (unsigned long long)sums[0],(unsigned long long)sums[1],(unsigned long long)sums[2]);
+        manifest<<"result route="<<route<<" frame="<<frame<<" expected="<<"RG"[frame]<<" actual="<<actual<<'\n';
+        return actual=="RG"[frame];
+    };
+    std::array<std::array<bool,3>,2> current{};
+    for(int frame=0;frame<2;++frame){
+        current[frame][0]=inspect("blit112",frame,f.copies[frame*2].pixels.data(),side,side);
+        current[frame][1]=inspect("blit255",frame,f.copies[frame*2+1].pixels.data(),side,side);
+        const auto screenshot=decodeImageFile((folder/(frame==0?"frame-0-R.png":"frame-1-G.png")).string());
+        if(screenshot.isValid())current[frame][2]=inspect("screenshot",frame,screenshot.rgba8.data(),screenshot.width,screenshot.height);
+        else {manifest<<"result route=screenshot frame="<<frame<<" missing-or-invalid\n";CHECK(false);}
+    }
+    manifest.flush(); // Preserve all diagnostic observations before assertions.
+    for(int frame=0;frame<2;++frame){
+        CHECK(current[frame][0]); // Current FinalLdr copy through existing view 112.
+        CHECK(current[frame][1]); // Independent numeric-last view control.
+        CHECK(current[frame][2]); // Production backbuffer callback control.
+    }
+#else
+    SKIP_TEST("Windows native GPU required");
+#endif
+}
+TEST_SUITE_END
+
+// The renderer owns the storage for the public request and polling path.
+namespace {
+void verifyProductionCameraReadbackAge(int mainMode)
+{
+#ifdef _WIN32
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    const char* backend=std::getenv("AY_EMITTER_GPU_TEST");
+    const char* outputRoot=std::getenv("AY_CAMERA_READBACK_AGE_OUTPUT");
+    if(!backend || !outputRoot)SKIP_TEST("Requires native backend and new camera-readback evidence directory");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose AY_EMITTER_GPU_TEST=d3d11/d3d12");
+    const char* mode=mainMode==0?"camera-only":mainMode==1?"mixed-main-no-fog":"mixed-main-froxel";
+    const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
+    const auto directory=std::filesystem::u8path(outputRoot)/mode;
+    require(!std::filesystem::exists(directory),"Preserve prior camera-readback evidence; case directory exists");
+    std::filesystem::create_directories(directory);
+    std::ofstream manifest(directory/"requests.txt");require(bool(manifest),"Cannot write request manifest");
+    manifest<<"backend="<<backend<<" mode="<<mode<<"\nsize=64x64 RGBA8\nwarm=K,K,K\nmeasured=R,G,B\n";
+    FixtureEmitterGpuFixture f;
+    require(f.initialize(backend),"Camera-readback fixture initialization failed");
+    auto& r=f.renderer;auto* adapter=CameraViewsTestAccess::adapter(r);
+    require(adapter,"Camera-readback adapter unavailable");
+    require(bgfx::getRendererType()==(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11),"Requested backend not active");
+    r.setDebugOverlayEnabled(false);r.setDebugOverlaySuppressed(true);
+    r.setShadowsEnabled(false);r.setTaaEnabled(false);r.setFxaaEnabled(false);r.setSmaaEnabled(false);
+    r.setPostProcessGamma(1);r.setPostProcessExposure(1);r.setAutoExposureEnabled(false);r.setPostProcessBloomStrength(0);
+    r.setMaterialColor(f.black,"baseColor",0,0,0,1);
+    r.setMaterialColor(f.black,"emissive",0,0,0,0);
+    RenderScene mainScene;mainScene.add(f.cube,f.black,ayt::math::scale(20.f,20.f,.1f));
+    VolumetricSettings fog;fog.enabled=mainMode==2;fog.froxel=true;fog.froxelHistory=false;
+    fog.froxelTileSize=4;fog.froxelSlices=32;fog.froxelMaxCells=65536;
+    fog.density=.1f;fog.scattering=0;fog.maxDistance=10;fog.noiseStrength=0;fog.debugView=0;
+    r.setVolumetricSettings(fog);
+
+    // The public empty-scene clear contract is the color oracle. It avoids
+    // materials, shader parameter propagation, tone mapping and geometry edges
+    // in the output under test. Main-only Froxel is a scheduling perturbation.
+    RenderScene cameraScene;
+    const auto output=r.createCameraOutput(64,64);require(output.id!=0,"Camera output acquisition failed");
+    CameraRenderView camera;camera.id=15;camera.scene=&cameraScene;camera.output=output;
+    camera.width=camera.height=64;camera.clearRgba=0x000000ffu;
+    camera.position={0,0,-3};camera.view=ayt::math::lh::lookAt({0,0,-3},{0,0,0},{0,1,0});
+    camera.projection=ayt::math::lh::perspective(ayt::math::radians(50.f),1,.1f,100);
+    const auto submit=[&](uint32_t clear){
+        camera.clearRgba=clear;r.beginFrame({0,0,0,1});
+        if(mainMode!=0){
+            r.render(mainScene);
+            const auto& volume=r.getFrameStats().volumetric;
+            require(volume.froxel==(mainMode==2),"Unexpected actual main Froxel path");
+        }
+        require(r.renderViews(std::array{camera}),"Public camera batch rejected");
+    };
+    for(int warm=0;warm<3;++warm){submit(0x000000ffu);r.endFrame();}
+
+    constexpr std::array<uint32_t,3> colors{0xff0000ffu,0x00ff00ffu,0x0000ffffu};
+    constexpr std::array<std::array<uint8_t,4>,3> expected{{{255,0,0,255},{0,255,0,255},{0,0,255,255}}};
+    std::array<CameraReadbackHandle,3> tickets{};
+    std::array<uint32_t,3> submissionFrames{};
+    for(size_t index=0;index<tickets.size();++index){
+        submit(colors[index]);
+        submissionFrames[index]=adapter->gpuFrameCounter();
+        tickets[index]=r.requestCameraOutputReadback(output);
+        manifest<<"request="<<index<<" expected="<<"RGB"[index]<<" ticket="<<tickets[index].id
+            <<" output="<<output.id<<" submittedFrame="<<submissionFrames[index]
+            <<" clearRgba="<<std::hex<<colors[index]<<std::dec<<'\n';manifest.flush();
+        require(tickets[index].id!=0,"Production readback request rejected below documented three-request limit");
+        if(index)require(tickets[index].id!=tickets[index-1].id,"Readback ticket identity reused");
+        r.endFrame(); // No polling, waits, extra submissions, or index shifts.
+    }
+    require(submissionFrames[1]==submissionFrames[0]+1 && submissionFrames[2]==submissionFrames[1]+1,
+        "Measured production requests were not in adjacent submitted frames");
+
+    std::array<CameraReadbackFrame,3> frames;
+    std::array<bool,3> completed{};
+    // Reverse polling deliberately proves ticket association is independent
+    // of consumption order. Renderer keeps pending CPU destinations alive.
+    for(int poll=0;poll<120;++poll){
+        for(size_t reverse=0;reverse<tickets.size();++reverse){
+            const size_t index=tickets.size()-1-reverse;if(completed[index])continue;
+            const auto status=r.pollCameraOutputReadback(tickets[index],frames[index]);
+            if(status==CameraReadbackStatus::Invalid){
+                manifest<<"invalid ticket="<<tickets[index].id<<" polledFrame="<<adapter->gpuFrameCounter()<<'\n';
+                manifest.flush();throw std::runtime_error("Production readback became invalid");
+            }
+            if(status==CameraReadbackStatus::Ready){
+                completed[index]=true;
+                manifest<<"ready ticket="<<tickets[index].id<<" polledFrame="<<adapter->gpuFrameCounter()
+                    <<" width="<<frames[index].width<<" height="<<frames[index].height
+                    <<" bytes="<<frames[index].pixels.size()<<" originBottomLeft="<<frames[index].originBottomLeft<<'\n';
+                std::ofstream bytes(directory/("request-"+std::to_string(index)+"-"+"RGB"[index]+".rgba8"),std::ios::binary);
+                bytes.write(reinterpret_cast<const char*>(frames[index].pixels.data()),frames[index].pixels.size());
+                require(bool(bytes),"Could not preserve production readback pixels");manifest.flush();
+            }
+        }
+        if(std::all_of(completed.begin(),completed.end(),[](bool value){return value;}))break;
+        r.beginFrame();r.endFrame();
+    }
+    require(std::all_of(completed.begin(),completed.end(),[](bool value){return value;}),
+        "Production camera readback timed out; fixture shutdown retains pending destinations");
+    std::array<unsigned,3> maxErrors{};
+    for(size_t index=0;index<frames.size();++index){
+        const auto& frame=frames[index];
+        require(frame.width==64 && frame.height==64 && frame.pixels.size()==64*64*4,
+            "Production readback dimensions differ from acquired output");
+        size_t mismatchedChannels=0;uint64_t energy[3]{};
+        for(size_t offset=0;offset<frame.pixels.size();offset+=4)for(size_t c=0;c<4;++c){
+            const unsigned error=unsigned(std::abs(int(frame.pixels[offset+c])-int(expected[index][c])));
+            maxErrors[index]=std::max(maxErrors[index],error);mismatchedChannels+=error!=0;
+            if(c<3)energy[c]+=frame.pixels[offset+c];
+        }
+        const auto* center=frame.pixels.data()+(32*64+32)*4;
+        std::fprintf(stderr,"[Production camera age] mode=%s request=%zu ticket=%llu submitted=%u expected=%c center=%u,%u,%u,%u maxError=%u mismatchedChannels=%zu energy=%llu,%llu,%llu\n",
+            mode,index,(unsigned long long)tickets[index].id,submissionFrames[index],"RGB"[index],
+            center[0],center[1],center[2],center[3],maxErrors[index],mismatchedChannels,
+            (unsigned long long)energy[0],(unsigned long long)energy[1],(unsigned long long)energy[2]);
+        manifest<<"result request="<<index<<" ticket="<<tickets[index].id<<" center="
+            <<unsigned(center[0])<<','<<unsigned(center[1])<<','<<unsigned(center[2])<<','<<unsigned(center[3])
+            <<" maxError="<<maxErrors[index]<<" mismatchedChannels="<<mismatchedChannels<<'\n';
+    }
+    manifest.flush(); // All artifacts and observations precede product checks.
+    for(auto error:maxErrors)CHECK(error==0u);
+    r.destroyCameraOutput(output);
+#else
+    (void)mainMode;SKIP_TEST("Windows native GPU required");
+#endif
+}
+}
+TEST_SUITE(CameraReadbackAgeGpu)
+TEST_CASE(camera_only_three_adjacent_requests_preserve_frame_identity){verifyProductionCameraReadbackAge(0);}
+TEST_CASE(main_without_fog_three_adjacent_requests_preserve_frame_identity){verifyProductionCameraReadbackAge(1);}
+TEST_CASE(main_froxel_three_adjacent_requests_preserve_frame_identity){verifyProductionCameraReadbackAge(2);}
+TEST_SUITE_END
+
+TEST_SUITE(ResizeScreenshotGpu)
+TEST_CASE(first_resized_window_frame_and_adjacent_frame_keep_dimensions_and_color_identity)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_EMITTER_GPU_TEST");
+    const char* output=std::getenv("AY_RESIZE_SCREENSHOT_OUTPUT");
+    if(!backend || !output)SKIP_TEST("Requires native backend and new resize-screenshot evidence directory");
+    if(std::string(backend)!="d3d11" && std::string(backend)!="d3d12")
+        SKIP_TEST("Choose AY_EMITTER_GPU_TEST=d3d11/d3d12");
+    using namespace ayt::render;
+    using namespace ayt::render::detail;
+    const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
+    const std::filesystem::path folder=std::filesystem::u8path(output);
+    require(!std::filesystem::exists(folder),"Preserve prior screenshot evidence; output already exists");
+    std::filesystem::create_directories(folder);
+    std::ofstream manifest(folder/"requests.txt");require(bool(manifest),"Cannot write screenshot manifest");
+    manifest<<"backend="<<backend<<"\nold=64x64 B,B,B\nrequestedClient=256x192\nfirst=R next=G\n";
+    FixtureEmitterGpuFixture f;require(f.initialize(backend),"Resize screenshot initialization failed");
+    auto& r=f.renderer;auto* adapter=CameraViewsTestAccess::adapter(r);require(adapter,"Adapter unavailable");
+    require(bgfx::getRendererType()==(std::string(backend)=="d3d12"
+        ?bgfx::RendererType::Direct3D12:bgfx::RendererType::Direct3D11),"Requested backend not active");
+    r.setDebugOverlayEnabled(false);r.setDebugOverlaySuppressed(true);
+    r.setShadowsEnabled(false);r.setTaaEnabled(false);r.setFxaaEnabled(false);r.setSmaaEnabled(false);
+    r.setPostProcessGamma(1);r.setPostProcessExposure(1);r.setAutoExposureEnabled(false);
+    r.setPostProcessBloomStrength(0);r.setVolumetricSettings({});r.setViewportRect(0,0,64,64);
+    r.setMaterialColor(f.black,"baseColor",0,0,0,1);
+    RenderScene scene;scene.add(f.cube,f.black,ayt::math::scale(20.f,20.f,.1f));
+    const std::array<const char*,3> filenames={"old-64x64-B.png","resized-first-R.png","resized-next-G.png"};
+    r.setMaterialColor(f.black,"emissive",0,0,.6f,0);
+    for(int warm=0;warm<3;++warm){
+        r.beginFrame({0,0,0,1});r.render(scene);
+        if(warm==2){
+            manifest<<"request="<<filenames[0]<<" frame="<<adapter->gpuFrameCounter()<<'\n';
+            require(r.captureScreenshot((folder/filenames[0]).string()),"Old-size screenshot request rejected");
+        }
+        r.endFrame();
+    }
+    constexpr uint16_t requestedWidth=256,requestedHeight=192;
+    RECT outer{0,0,requestedWidth,requestedHeight};
+    require(AdjustWindowRectEx(&outer,static_cast<DWORD>(GetWindowLongPtrW(f.window,GWL_STYLE)),FALSE,
+        static_cast<DWORD>(GetWindowLongPtrW(f.window,GWL_EXSTYLE)))!=FALSE,"Cannot size native test window");
+    require(SetWindowPos(f.window,nullptr,0,0,outer.right-outer.left,outer.bottom-outer.top,
+        SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"Native test window resize failed");
+    RECT client{};require(GetClientRect(f.window,&client)!=FALSE,"Cannot read resized native window");
+    const LONG clientWidth=client.right-client.left,clientHeight=client.bottom-client.top;
+    manifest<<"native requested="<<requestedWidth<<'x'<<requestedHeight
+        <<" adjustedOuter="<<(outer.right-outer.left)<<'x'<<(outer.bottom-outer.top)
+        <<" actualClient="<<clientWidth<<'x'<<clientHeight
+        <<" style="<<GetWindowLongPtrW(f.window,GWL_STYLE)
+        <<" exStyle="<<GetWindowLongPtrW(f.window,GWL_EXSTYLE)<<'\n';
+    manifest.flush();
+    std::fprintf(stderr,"[Resize native] requested=%ux%u adjustedOuter=%ldx%ld actualClient=%ldx%ld\n",
+        requestedWidth,requestedHeight,outer.right-outer.left,outer.bottom-outer.top,clientWidth,clientHeight);
+    require(clientWidth>64 && clientHeight>64 && clientWidth<=UINT16_MAX && clientHeight<=UINT16_MAX,
+        "Native resized client must be valid and larger than the old 64x64 frame");
+    // OS client dimensions are an independent input oracle, obtained before
+    // Renderer::resize and before decoding any GPU image. Top-level minimum
+    // tracking size/DPI may constrain a requested window size.
+    const uint16_t width=static_cast<uint16_t>(clientWidth),height=static_cast<uint16_t>(clientHeight);
+    r.resize(width,height);
+    r.setViewportRect(0,0,width,height); // resize does not alter the Host viewport recipe.
+    r.setMainCameraLookAtPerspective({0,0,-3},{0,0,0},{0,1,0},50,float(width)/height,.1f,100);
+    // There is no rendering, endFrame, warmup, or polling between reset and R.
+    for(int frame=0;frame<2;++frame){
+        r.setMaterialColor(f.black,"emissive",frame==0?.6f:0,frame==1?.6f:0,0,0);
+        r.beginFrame({0,0,0,1});r.render(scene);
+        require(r.getFrameStats().drawCalls>0,"Resized frame submitted no rendering");
+        require(bgfx::isValid(bgfx::TextureHandle{CameraViewsTestAccess::finalColor(r)}),"Resized FinalLdrColor unavailable");
+        manifest<<"request="<<filenames[frame+1]<<" frame="<<adapter->gpuFrameCounter()
+            <<" drawCalls="<<r.getFrameStats().drawCalls<<'\n';
+        require(r.captureScreenshot((folder/filenames[frame+1]).string()),"Resized screenshot request rejected");
+        r.endFrame(); // One request per frame; R and G remain adjacent.
+    }
+    // Only production screenshot queue/sidecar polling. Renderer owns its callback
+    // storage and shuts down before the native window is destroyed, including exceptions.
+    for(int poll=0;poll<120;++poll){
+        bool complete=true;
+        for(const char* filename:filenames)complete=complete&&std::filesystem::exists(folder/filename);
+        if(complete)break;
+        r.endFrame();
+    }
+    std::array<bool,3> dimensions{},identity{};
+    const std::array<int,3> expectedChannel={2,0,1};
+    for(size_t index=0;index<filenames.size();++index){
+        const auto image=decodeImageFile((folder/filenames[index]).string());
+        const uint32_t expectedWidth=index==0?64:width,expectedHeight=index==0?64:height;
+        const bool complete=image.isValid() && image.rgba8.size()==size_t(image.width)*image.height*4;
+        dimensions[index]=complete&&image.width==expectedWidth&&image.height==expectedHeight;
+        uint64_t mismatch=0;std::array<uint64_t,3> sums{};std::array<unsigned,4> center{};
+        if(complete){
+            const size_t middle=(size_t(image.height/2)*image.width+image.width/2)*4;
+            for(size_t c=0;c<4;++c)center[c]=image.rgba8[middle+c];
+            const int channel=expectedChannel[index];
+            for(size_t pixel=0;pixel<image.rgba8.size();pixel+=4){
+                for(int c=0;c<3;++c)sums[c]+=image.rgba8[pixel+c];
+                // Unlit single-primary emission remains a primary through the
+                // production tone map. This tests frame identity, not tone-map shape.
+                const auto* p=image.rgba8.data()+pixel;
+                if(p[channel]<=32 || p[(channel+1)%3]>1 || p[(channel+2)%3]>1)++mismatch;
+            }
+            identity[index]=mismatch==0;
+            std::ofstream raw(folder/(std::string(filenames[index])+".rgba8"),std::ios::binary);
+            raw.write(reinterpret_cast<const char*>(image.rgba8.data()),image.rgba8.size());
+            require(bool(raw),"Could not preserve decoded screenshot pixels");
+        }
+        manifest<<"result="<<filenames[index]<<" actual="<<image.width<<'x'<<image.height
+            <<" expected="<<expectedWidth<<'x'<<expectedHeight<<" complete="<<complete<<" mismatched="<<mismatch
+            <<" center="<<center[0]<<','<<center[1]<<','<<center[2]<<','<<center[3]
+            <<" energy="<<sums[0]<<','<<sums[1]<<','<<sums[2]<<'\n';
+        std::fprintf(stderr,"[Resize screenshot] %s actual=%ux%u expected=%ux%u complete=%d mismatched=%llu center=%u,%u,%u,%u\n",
+            filenames[index],image.width,image.height,expectedWidth,expectedHeight,int(complete),
+            static_cast<unsigned long long>(mismatch),center[0],center[1],center[2],center[3]);
+    }
+    manifest.flush(); // Keep all PNG/raw/metadata observations before aggregate checks.
+    for(size_t index=0;index<filenames.size();++index){CHECK(dimensions[index]);CHECK(identity[index]);}
+#else
+    SKIP_TEST("Windows native GPU required");
 #endif
 }
 TEST_SUITE_END

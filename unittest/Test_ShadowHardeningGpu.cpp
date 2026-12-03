@@ -10,6 +10,8 @@
 #include "detail/LightingPass.h"
 #include "detail/PassExecContext.h"
 #include "detail/RenderResourceManager.h"
+#include "detail/RenderViewOrder.h"
+#include <stdexcept>
 #include "detail/ShadowMapResources.h"
 #include "detail/ShadowPass.h"
 #include "detail/SpotShadowProjection.h"
@@ -457,3 +459,82 @@ TEST_CASE(deferred_receive_flag_controls_hard_lighting_without_losing_geometry)
 
 TEST_SUITE_END
 } // namespace
+
+// Compare the remapped resolve with its atlas under both view orders.
+TEST_SUITE(ShadowResolveOrderGpu)
+TEST_CASE(remapped_resolve_waits_for_every_atlas_producer_and_survives_later_independent_clear)
+{
+#ifdef _WIN32
+    const char* backend=std::getenv("AY_TAA_GPU_TEST");
+    if(!backend || (std::string(backend)!="d3d11" && std::string(backend)!="d3d12"))
+        SKIP_TEST("Requires an explicit isolated D3D11/12 device");
+    const auto require=[](bool okay,const char* why){if(!okay)throw std::runtime_error(why);};
+    ShadowGpuFixture f;require(f.initialize(backend),"Shadow resolve fixture initialization failed");
+    auto& adapter=f.adapter;constexpr uint16_t size=64;
+    struct MapCleanup {ShadowMapResources map;BGFXAdapter& adapter;
+        ~MapCleanup(){if(adapter.isInitialized())map.destroy(adapter);}} owned{{},adapter};
+    auto& map=owned.map;map.ensure(adapter,size,"remapped-resolve-order");
+    require(map.isValid() && bgfx::isValid(map.resolveTexture()),"R32F shadow resolve allocation failed");
+    std::array<bgfx::TextureHandle,2> staging{
+        f.readback(size,1,bgfx::TextureFormat::R32F),f.readback(size,1,bgfx::TextureFormat::R32F)};
+    for(auto texture:staging)require(bgfx::isValid(texture),"Shadow resolve staging allocation failed");
+    for(bool earlyPointView:{false,true}){
+        configureRenderViewOrder(adapter);
+        // Establish known black old contents. Reading a previous image must not
+        // accidentally satisfy the following white-left/black-right oracle.
+        map.bindShadowView(adapter,18,size,true);
+        adapter.setViewClearRaw(18,BGFX_CLEAR_COLOR|BGFX_CLEAR_DEPTH,0x000000ff,1,0);
+        adapter.touch(18);require(map.resolveForSampling(adapter,2),"Warm resolve rejected");
+        adapter.setViewFrameBuffer(0,BGFX_INVALID_HANDLE);
+        adapter.setViewRect(0,0,0,size,size);
+        adapter.setViewClearRaw(0,BGFX_CLEAR_COLOR,0x0000ffff);adapter.touch(0);
+        adapter.endFrame();
+
+        configureRenderViewOrder(adapter);
+        if(earlyPointView){
+            adapter.setViewFrameBuffer(55,BGFX_INVALID_HANDLE);
+            adapter.setViewRect(55,0,0,size,size);
+            adapter.setViewClearRaw(55,BGFX_CLEAR_NONE);adapter.touch(55);
+        }
+        // Deterministic attachment writes replace shader-dependent caster
+        // geometry while retaining the two production atlas view ranks.
+        map.bindShadowView(adapter,18,size,true);adapter.touch(18);
+        map.bindShadowView(adapter,19,size,false);
+        adapter.setViewRect(19,size/2,0,size/2,size);
+        adapter.setViewClearRaw(19,BGFX_CLEAR_COLOR,0x000000ff);adapter.touch(19);
+        require(map.resolveForSampling(adapter,2),"Measured resolve rejected");
+        // The first later active view clears a different attachment. A clear of
+        // the copied source is intentionally not asserted to be supported.
+        adapter.setViewFrameBuffer(0,BGFX_INVALID_HANDLE);
+        adapter.setViewRect(0,0,0,size,size);
+        adapter.setViewClearRaw(0,BGFX_CLEAR_COLOR,0xff0000ff);adapter.touch(0);
+        const std::array sources{map.sampleTexture(),map.resolveTexture()};
+        for(size_t route=0;route<staging.size();++route)
+            bgfx::blit(255,staging[route],0,0,0,0,sources[route],0,0,size/2,0,size,1,1);
+        adapter.endFrame(); // Complete the frame containing all sorted copies.
+
+        std::array<std::array<float,size>,2> actual{};
+        for(size_t route=0;route<staging.size();++route){
+            const auto ready=bgfx::readTexture(staging[route],f.readbackStorage.data());
+            require(ready!=UINT32_MAX,"Resolve readback rejected");
+            for(int wait=0;wait<120 && adapter.gpuFrameCounter()<=ready;++wait)adapter.endFrame();
+            require(adapter.gpuFrameCounter()>ready,"Resolve readback timed out");
+            std::memcpy(actual[route].data(),f.readbackStorage.data(),sizeof(actual[route]));
+        }
+        std::array<unsigned,2> errors{};unsigned disagreements=0;
+        for(size_t x=0;x<size;++x){
+            const float expected=x<size/2?1.f:0.f;
+            for(size_t route=0;route<staging.size();++route)
+                if(actual[route][x]!=expected)++errors[route];
+            if(actual[0][x]!=actual[1][x])++disagreements;
+        }
+        std::fprintf(stderr,"[Shadow resolve order] earlyPoint=%d sourceErrors=%u resolveErrors=%u disagreements=%u source=%g,%g resolve=%g,%g\n",
+            int(earlyPointView),errors[0],errors[1],disagreements,
+            actual[0][size/4],actual[0][size*3/4],actual[1][size/4],actual[1][size*3/4]);
+        CHECK(errors[0]==0);CHECK(errors[1]==0);CHECK(disagreements==0);
+    }
+#else
+    SKIP_TEST("Windows native GPU required");
+#endif
+}
+TEST_SUITE_END

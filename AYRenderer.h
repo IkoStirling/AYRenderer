@@ -736,6 +736,7 @@ public:
     /// Queue a backbuffer capture for this frame. Call after render(), before endFrame().
     /// The last request before endFrame wins. Returns false for an invalid backend/empty path
     /// or a full (32 in-flight captures) queue. Accepted does not imply disk success.
+    /// Captures the default window frame submitted by that endFrame.
     /// Writes {base}.tga and {base}.png after the asynchronous GPU callback completes;
     /// subsequent endFrame calls drain results, and shutdown performs a final drain.
     /// Windows may stage the callback at a shorter path before publishing those files.
