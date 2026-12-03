@@ -1074,7 +1074,7 @@ MaterialHandle RenderResourceManager::createMaterialFromFile(const std::string& 
         std::fprintf(stderr, "[RenderResourceManager] createMaterialFromFile: empty path\n");
         return MaterialHandle{};
     }
-    if (!ayt::io::File::exists(path)) {
+    if (!ayt::io::File::existsUtf8(path)) {
         std::fprintf(stderr, "[RenderResourceManager] createMaterialFromFile: missing '%s'\n",
                      path.c_str());
         return MaterialHandle{};

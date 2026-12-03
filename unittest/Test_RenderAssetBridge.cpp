@@ -21,11 +21,13 @@
 #include "AYIO/File.h"
 #include "AYIO/Env.h"
 #include "AYTest.h"
+#include "AYTestFixtures.h"
 
 #include <bgfx/bgfx.h>
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <chrono>
 #include <cstring>
 #include <cstdio>
@@ -1544,6 +1546,100 @@ TEST_CASE(program_owner_acquisition_recovers_expired_cache_promotion_once)
     CHECK(pool.lastProgramAcquireFailure() == ShaderProgramAcquireFailure::Other);
     CHECK(held.isValid());
     held.reset(); pool.collectReleasedPrograms();
+}
+
+TEST_CASE(public_file_material_accepts_utf8_path_and_reloads_the_resident_instance)
+{
+    using namespace ayt::render;
+    CHECK(fileExists(AY_SHADER_SHADERC_HINT));
+    if (!fileExists(AY_SHADER_SHADERC_HINT)) return;
+    ayt::test::ScratchDirectory scratch("renderer-utf8-material");
+    const auto utf8Path = [](const std::filesystem::path& native) {
+        const auto bytes = native.generic_u8string();
+        return std::string(bytes.begin(), bytes.end());
+    };
+    const auto root = utf8Path(scratch.path());
+    const bool asciiScratch = std::all_of(root.begin(), root.end(),
+        [](unsigned char c) { return c < 128; });
+    CHECK(asciiScratch); if (!asciiScratch) return;
+    struct Environment {
+        std::optional<std::string> runtime = ayt::io::env::get("AY_SHADER_RUNTIME_COMPILE");
+        std::optional<std::string> packages = ayt::io::env::get("AY_SHADER_PACKAGE_ROOT");
+        static bool set(const char* name, const char* value) {
+#ifdef _WIN32
+            return _putenv_s(name, value ? value : "") == 0;
+#else
+            return value ? setenv(name, value, 1) == 0 : unsetenv(name) == 0;
+#endif
+        }
+        ~Environment() {
+            set("AY_SHADER_RUNTIME_COMPILE", runtime ? runtime->c_str() : nullptr);
+            set("AY_SHADER_PACKAGE_ROOT", packages ? packages->c_str() : nullptr);
+        }
+    } environment;
+    CHECK(Environment::set("AY_SHADER_RUNTIME_COMPILE", "1"));
+    CHECK(Environment::set("AY_SHADER_PACKAGE_ROOT", nullptr));
+#ifdef _WIN32
+    std::fprintf(stderr, "[UTF8 Renderer material] process ACP=%lu\n", static_cast<unsigned long>(GetACP()));
+#endif
+    const auto writeNative = [](const std::filesystem::path& path, const std::string& source) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output.write(source.data(), static_cast<std::streamsize>(source.size()));
+        output.close();
+        return static_cast<bool>(output);
+    };
+    const std::string firstSource = R"(
+material UnicodePublic {
+    property baseColor = vec4(0.2, 0.8, 0.3, 1.0)
+    vertex { in pos : position; return modelViewProjection * vec4(pos, 1.0); }
+    fragment { return baseColor; }
+}
+)";
+    const std::string nextSource = R"(
+material UnicodePublic {
+    property baseColor = vec4(0.3, 0.2, 0.8, 1.0)
+    property gain = 0.5
+    vertex { in pos : position; return modelViewProjection * vec4(pos, 1.0); }
+    fragment { return baseColor * gain; }
+}
+)";
+    const auto asciiFile = scratch.path() / "control.phoskia";
+    const auto unicodeDirectory = scratch.path() / std::filesystem::path(u8"工程\U0001F642");
+    std::filesystem::create_directories(unicodeDirectory);
+    const auto unicodeFile = unicodeDirectory / std::filesystem::path(u8"主材质.phoskia");
+    CHECK(writeNative(asciiFile, firstSource));
+    CHECK(writeNative(unicodeFile, firstSource));
+    CHECK(std::filesystem::is_regular_file(unicodeFile));
+    Renderer renderer;
+    InitDesc init; init.backend = Backend::Noop;
+    const bool ready = renderer.initialize(init);
+    CHECK(ready); if (!ready) return;
+    struct Shutdown { Renderer& value; ~Shutdown() { value.shutdown(); } } shutdown{renderer};
+    renderer.setShaderCacheDirectory(utf8Path(scratch.path() / "cache"));
+    auto control = renderer.createMaterialFromFile(utf8Path(asciiFile));
+    CHECK(control.isValid()); if (!control.isValid()) return;
+    CHECK(renderer.isMaterialResident(control));
+    const auto unicodePath = utf8Path(unicodeFile);
+    auto material = renderer.createMaterialFromFile(unicodePath);
+    CHECK(material.isValid()); if (!material.isValid()) return; // Expected legacy exists(path) red.
+    CHECK(renderer.isMaterialResident(material));
+    CHECK(material.id != control.id);
+    const auto stableId = material.id;
+    CHECK(writeNative(unicodeFile, nextSource));
+    CHECK(renderer.reloadMaterialsForShaderFile(unicodePath) == 1);
+    CHECK(material.id == stableId && renderer.isMaterialResident(material));
+    CHECK(renderer.isMaterialResident(control));
+    CHECK(writeNative(unicodeFile, "material Broken { fragment { return ; } }"));
+    CHECK(renderer.reloadMaterialsForShaderFile(unicodePath) == 0);
+    CHECK(renderer.isMaterialResident(material));
+    CHECK(writeNative(unicodeFile, firstSource));
+    CHECK(renderer.reloadMaterialsForShaderFile(unicodePath) == 1);
+    CHECK(material.id == stableId && renderer.isMaterialResident(material));
+    const auto borrowed = material;
+    renderer.destroyMaterial(material);
+    CHECK_FALSE(renderer.isMaterialResident(borrowed));
+    CHECK(renderer.isMaterialResident(control));
+    renderer.destroyMaterial(control);
 }
 
 TEST_SUITE_END

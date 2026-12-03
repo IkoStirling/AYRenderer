@@ -207,6 +207,9 @@ public:
                                             const std::string& fragmentSc,
                                             const std::string& varyingDefSc,
                                             const std::string& cacheKey = "");
+    /// Create an independent material from a UTF-8 Phoskia file path.
+    /// Source compilation follows the configured runtime/package policy;
+    /// compiled programs may be shared. Destroy the material when finished.
     MaterialHandle createMaterialFromFile(const std::string& path);
     /// Advanced Host: upload an independent concrete resource snapshot for
     /// authoring previews, using the same supported parameters as loadMaterial.
@@ -668,7 +671,7 @@ public:
     // pollShaderHotReload().
     void pollResourceHotReload();
 
-    // Re-compile materials already loaded from `shaderPath` (e.g. after
+    // Re-compile materials already loaded from UTF-8 `shaderPath` (e.g. after
     // EditorPlayRuntime rewrites a .phoskia on disk). No-op when renderer
     // is not initialized or no matching materials are loaded yet.
     uint32_t reloadMaterialsForShaderFile(const std::string& shaderPath);
