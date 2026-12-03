@@ -4,7 +4,9 @@
 #include "detail/BgfxMatrix.h"
 
 #include "AYMath/MathTypes.h"
+#include <AYRenderer/detail/GpuRgba32fReadback.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <cstdio>
@@ -14,6 +16,123 @@
 
 namespace ayt::render::detail
 {
+
+namespace {
+
+struct PendingRgba32fReadback {
+    std::shared_ptr<GpuRgba32fReadback> result;
+    bgfx::TextureHandle packed;
+    bgfx::TextureHandle staging;
+    uint16_t view;
+    bool blitted = false;
+    uint32_t ready = UINT32_MAX;
+};
+
+auto& pendingRgba32fReadbacks()
+{
+    static auto* queue = new std::vector<PendingRgba32fReadback>();
+    return *queue;
+}
+
+auto& retainedRgba32fReadbacks()
+{
+    static auto* results = new std::vector<std::weak_ptr<GpuRgba32fReadback>>();
+    return *results;
+}
+
+void releaseRgba32fTexture(bgfx::TextureHandle& texture)
+{
+    if (bgfx::isValid(texture)) bgfx::destroy(texture);
+    texture = BGFX_INVALID_HANDLE;
+}
+
+void advanceRgba32fReadbacks(uint32_t frame)
+{
+    std::erase_if(pendingRgba32fReadbacks(), [frame](auto& work) {
+        if (work.ready != UINT32_MAX) {
+            if (static_cast<int32_t>(frame - work.ready) <= 0) return false;
+        } else if (work.result.use_count() > 1) {
+            if (!work.blitted) {
+                bgfx::blit(work.view, work.staging, 0, 0, work.packed);
+                releaseRgba32fTexture(work.packed);
+                work.blitted = true;
+                return false;
+            }
+            work.ready = bgfx::readTexture(work.staging, work.result->pixels.data());
+            if (work.ready != UINT32_MAX) return false;
+            decltype(work.result->pixels)().swap(work.result->pixels);
+        }
+        releaseRgba32fTexture(work.packed);
+        releaseRgba32fTexture(work.staging);
+        work.result->pending = false;
+        return true;
+    });
+}
+
+void releaseRgba32fReadbacksBeforeDeviceShutdown()
+{
+    for (auto& work : pendingRgba32fReadbacks()) {
+        releaseRgba32fTexture(work.packed);
+        releaseRgba32fTexture(work.staging);
+    }
+}
+
+void clearRgba32fReadbacksAfterDeviceShutdown()
+{
+    for (auto& work : pendingRgba32fReadbacks()) {
+        decltype(work.result->pixels)().swap(work.result->pixels);
+        work.result->pending = false;
+    }
+    pendingRgba32fReadbacks().clear();
+}
+
+} // namespace
+
+std::shared_ptr<GpuRgba32fReadback> queueGpuRgba32fReadback(
+    uint16_t sourceHandle, uint16_t width, uint16_t height, uint16_t view)
+{
+    bgfx::TextureHandle input{sourceHandle};
+    const size_t pixels = size_t(width) * height;
+    const auto* caps = bgfx::getCaps();
+    const uint64_t flags = BGFX_CAPS_TEXTURE_READ_BACK | BGFX_CAPS_TEXTURE_BLIT;
+    const auto discard = [&] { releaseRgba32fTexture(input); };
+    if (!bgfx::isValid(input) || !pixels || !caps || (caps->supported & flags) != flags
+        || view >= caps->limits.maxViews) {
+        discard();
+        return {};
+    }
+    constexpr size_t maxRetainedPixels = (32u * 1024u * 1024u) / sizeof(std::array<float, 4>);
+    size_t totalPixels = pixels;
+    auto& retained = retainedRgba32fReadbacks();
+    std::erase_if(retained, [&](const auto& result) {
+        const auto existing = result.lock();
+        if (!existing) return true;
+        totalPixels += existing->pixels.capacity();
+        return false;
+    });
+    if (totalPixels > maxRetainedPixels) {
+        discard();
+        return {};
+    }
+    auto staging = bgfx::TextureHandle{bgfx::kInvalidHandle};
+    try {
+        auto result = std::make_shared<GpuRgba32fReadback>();
+        result->pixels.resize(pixels);
+        staging = bgfx::createTexture2D(width, height, false, 1, bgfx::TextureFormat::RGBA32F,
+                                       BGFX_TEXTURE_READ_BACK | BGFX_TEXTURE_BLIT_DST);
+        if (bgfx::isValid(staging)) {
+            retained.push_back(result);
+            pendingRgba32fReadbacks().push_back({result, input, staging, view});
+            return result;
+        }
+    } catch (...) {
+        releaseRgba32fTexture(staging);
+        discard();
+        throw;
+    }
+    discard();
+    return {};
+}
 
 bool BGFXAdapter::supportsDirectPresentation() const noexcept
 {
@@ -89,8 +208,10 @@ void shutdownProcessUnlocked()
 {
     if (refCount() > 0 || noopSticky()
         || liveType() != bgfx::RendererType::Count) {
+        releaseRgba32fReadbacksBeforeDeviceShutdown();
         bgfx::frame();
         bgfx::shutdown();
+        clearRgba32fReadbacksAfterDeviceShutdown();
     }
     refCount() = 0;
     noopSticky() = false;
@@ -249,7 +370,9 @@ void BGFXAdapter::shutdown()
         return;
     }
 
+    releaseRgba32fReadbacksBeforeDeviceShutdown();
     bgfx::shutdown();
+    clearRgba32fReadbacksAfterDeviceShutdown();
     bgfx_life::liveType() = bgfx::RendererType::Count;
     bgfx_life::noopSticky() = false;
 }
@@ -262,6 +385,7 @@ void BGFXAdapter::beginFrame()
 void BGFXAdapter::endFrame()
 {
     _gpuFrameNum = bgfx::frame();
+    advanceRgba32fReadbacks(_gpuFrameNum);
 }
 
 uint32_t BGFXAdapter::gpuFrameCounter() const noexcept
