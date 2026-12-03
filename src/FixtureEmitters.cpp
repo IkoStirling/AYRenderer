@@ -1,3 +1,4 @@
+#include "detail/CheckedCameraView.h"
 #include <AYRenderer/VolumetricDensity.h>
 #include <AYRenderer/FixtureEmitters.h>
 #include <AYRenderer.h>
@@ -53,8 +54,8 @@ bool buildFixtureEmitterBatch(std::span<const PerformanceLight> lights,
     if(!width||!height||!finite(settings.radianceScale,0,100)||!finite(settings.maximumRadiance,1,60000)
         ||!finite(settings.minimumPixelRadius,0,4)||!finite(settings.offAxisGlow,0,1))return fail("Invalid fixture emitter settings/viewport");
     for(int i=0;i<16;++i)if(!std::isfinite(view.ptr()[i])||!std::isfinite(projection.ptr()[i]))return fail("Invalid fixture emitter camera");
-    const auto inverse=view.inverse();
-    for(int i=0;i<16;++i)if(!std::isfinite(inverse.ptr()[i]))return fail("Singular fixture emitter view");
+    math::Float4x4 inverse;
+    if (!detail::tryInvertCameraView(view, inverse)) return fail("Singular fixture emitter view");
     const math::FVector3 forward{inverse(0,2),inverse(1,2),inverse(2,2)},eye{inverse(0,3),inverse(1,3),inverse(2,3)};
     const float pixelScale=std::abs(projection(1,1))*height*.5f;
     if(forward.length()<.00001f||!std::isfinite(pixelScale)||pixelScale<.00001f)return fail("Degenerate fixture emitter camera");

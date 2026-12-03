@@ -1,3 +1,4 @@
+#include "detail/CheckedCameraView.h"
 #include "detail/GpuPointState.h"
 #include <AYRenderer/EmissivePointCloud.h>
 #include <AYRenderer.h>
@@ -45,8 +46,8 @@ bool validatePointInput(std::span<const EmissivePoint> points,const math::Float4
         if(!std::isfinite(p.intensity)||p.intensity<0||p.intensity>100000||!std::isfinite(p.radius)||p.radius<=0||p.radius>100)
             return fail("Invalid point intensity/radius");
     }
-    const auto inverse=view.inverse();
-    for(int i=0;i<16;++i)if(!std::isfinite(inverse.ptr()[i]))return fail("Singular point cloud camera");
+    math::Float4x4 inverse;
+    if (!detail::tryInvertCameraView(view, inverse)) return fail("Singular point cloud camera");
     output.right={inverse(0,0),inverse(1,0),inverse(2,0)};
     output.up={inverse(0,1),inverse(1,1),inverse(2,1)};
     const float scale=std::abs(projection(1,1))*height*.5f;

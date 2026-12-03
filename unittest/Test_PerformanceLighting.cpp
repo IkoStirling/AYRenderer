@@ -9,6 +9,7 @@
 #include <AYTest.h>
 #include "detail/SpotShadowProjection.h"
 #include "detail/PerformanceTransparentSource.h"
+#include <array>
 #include <limits>
 #include <cmath>
 
@@ -19,6 +20,54 @@ PerformanceLight light(uint32_t id) {
 }
 }
 TEST_SUITE(FixtureEmitterTests)
+TEST_CASE(singular_view_preserves_the_previous_emissive_and_fixture_outputs) {
+    using ayt::math::Float4x4;
+    const auto projection = Float4x4::identity();
+    auto singular = projection;
+    singular(2, 2) = 0.0f;
+    auto projective = singular;
+    projective(3, 3) = 2.0f;
+    auto nearlyAffine = singular;
+    nearlyAffine(2, 3) = 100.0f;
+    nearlyAffine(3, 2) = 0.5f * MATH_EPSILON;
+
+    EmissivePoint point;
+    point.position = {0.0f, 0.0f, 0.5f};
+    std::vector<ParticleDrawData> cloud(1);
+    cloud.front().indices = {3, 2, 1};
+    auto instances = cloud;
+    EmissivePointStats pointStats;
+    pointStats.source = 19;
+    auto instanceStats = pointStats;
+    ParticleDrawData fixture;
+    fixture.indices = {0, 3, 1};
+    FixtureEmitterStats fixtureStats;
+    fixtureStats.source = 23;
+    std::string error;
+    for (const auto& view : std::array{singular, projective, nearlyAffine}) {
+        CHECK(!buildEmissivePointBatches({&point, 1}, view, projection,
+            128, 128, {}, cloud, pointStats, &error));
+        CHECK(error.find("Singular") != std::string::npos);
+        CHECK(pointStats.source == 19);
+        CHECK(cloud.size() == 1 && cloud.front().indices.size() == 3);
+        CHECK(!buildEmissivePointInstanceBatches({&point, 1}, view, projection,
+            128, 128, {}, instances, instanceStats, &error));
+        CHECK(instanceStats.source == 19);
+        CHECK(instances.size() == 1 && instances.front().indices.size() == 3);
+        CHECK(!buildFixtureEmitterBatch({}, view, projection, 128, 128,
+            {}, {}, fixture, fixtureStats, &error));
+        CHECK(error.find("Singular") != std::string::npos);
+        CHECK(fixtureStats.source == 23);
+        CHECK(fixture.indices.size() == 3);
+    }
+    CHECK(buildEmissivePointBatches({&point, 1}, projection, projection,
+        128, 128, {}, cloud, pointStats, &error));
+    CHECK(pointStats.visible == 1);
+    CHECK(buildFixtureEmitterBatch({}, projection, projection, 128, 128,
+        {}, {}, fixture, fixtureStats, &error));
+    CHECK(fixtureStats.source == 0);
+}
+
 TEST_CASE(front_side_back_and_physical_aperture_orientation_are_consistent) {
     auto p=light(7);p.light.position={0,0,0};p.light.spotDirection={0,0,-1};p.light.intensity=1;p.apertureRadius=.3f;
     const auto projection=ayt::math::lh::perspective(ayt::math::radians(55.f),1,.1f,1000);

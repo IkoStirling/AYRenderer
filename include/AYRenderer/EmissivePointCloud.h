@@ -89,14 +89,15 @@ struct EmissivePointStats {
 /// CPU quad preparation for deterministic tests and non-instanced backends.
 /// Use the engine camera projection with normalized depth [0,1]. Points
 /// outside the near/far depth range are culled before the visible budget.
-/// No births/lifetimes/RNG and no SceneLights per point. Input must be finite;
-/// failure leaves output intact. Does not promise a particular frame rate.
+/// The view must be finite and invertible. Failure preserves batches and stats.
+/// Points have no births, lifetimes, RNG or individual SceneLights.
 bool buildEmissivePointBatches(std::span<const EmissivePoint> points,
     const math::Float4x4& view,const math::Float4x4& projection,uint16_t width,uint16_t height,
     EmissivePointSettings settings,std::vector<ParticleDrawData>& batches,EmissivePointStats& stats,
     std::string* error=nullptr);
 /// Deterministic packed-instance preparation used by the GPU path and tests.
 /// Keeps the same culling, stable-ID budget and subpixel energy as CPU quads.
+/// A singular camera view preserves previously prepared batches and stats.
 bool buildEmissivePointInstanceBatches(std::span<const EmissivePoint> points,
     const math::Float4x4& view,const math::Float4x4& projection,uint16_t width,uint16_t height,
     EmissivePointSettings settings,std::vector<ParticleDrawData>& batches,EmissivePointStats& stats,

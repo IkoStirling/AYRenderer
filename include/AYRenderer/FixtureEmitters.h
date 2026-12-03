@@ -23,7 +23,8 @@ struct FixtureEmitterStats {
 /// resolved surface radiance. Footprint widening preserves integrated energy.
 /// Medium attenuation samples the aperture-center ray (bounded16-step animated
 /// density/box/optional immutable grid quadrature), not a per-fragment participating lens simulation.
-/// View/projection/viewport must match render. Invalid input preserves outputs.
+/// View/projection/viewport must match render. A singular view or other invalid
+/// input preserves the previous batch and statistics.
 /// Prepared counts are CPU candidates; GPU clipping/depth/transient budgets
 /// determine actual pixels. No image Gobo, lens ghosts, starburst or housing.
 bool buildFixtureEmitterBatch(std::span<const PerformanceLight> lights,
